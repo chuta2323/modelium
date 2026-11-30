@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs?v=1.0.0";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";
@@ -265,7 +265,7 @@ function beginEdgeHandle(handle,event) {
     return;
   }
   if (kind==="insert"&&path.length>=202) return;
-  gesture={type:"edgeHandle",id:e.id,kind,index,start:point(event),path,before:snapshot(),moved:false};
+  gesture={type:"edgeHandle",id:e.id,kind,index,start:point(event),path,before:snapshot(),moved:false,pointerId:event.pointerId};
   canvas.setPointerCapture(event.pointerId);
 }
 
@@ -691,7 +691,6 @@ async function copyPng() {
   if (button.disabled) return;
   button.disabled=true;
   message.textContent="";
-  let png=null;
   try {
     finishInlineEdit(true);
     const drawing=buildExport();
@@ -700,7 +699,7 @@ async function copyPng() {
     }
     // Initiate the clipboard write during the original user activation.
     // The item accepts a promise so rasterization may finish asynchronously.
-    png=drawingPng(drawing);
+    const png=drawingPng(drawing);
     png.catch(()=>{});
     await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
     message.textContent="PNGをコピーしました";
@@ -823,15 +822,13 @@ canvas.addEventListener("pointerdown",e=>{
     selection.clear();
     gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
   }
-  if (gesture) { canvas.setPointerCapture(e.pointerId); }
+  if (gesture) { gesture.pointerId=e.pointerId;canvas.setPointerCapture(e.pointerId); }
   render();properties();
 });
-canvas.addEventListener("pointermove",e=>{
-  if (tapStart&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)>6) { tapStart=null;lastTap=null; }
-  if (!gesture) {
-    updateHoverPorts(e);
-    return;
-  }
+/** @brief Apply a captured gesture at the latest pointer position.
+ * @param [in] e Pointer event.
+ */
+function applyGesture(e) {
   const p=point(e),g=gesture;
   if (g.type==="pan") {
     view.x=g.vx+e.clientX-g.x;view.y=g.vy+e.clientY-g.y;
@@ -855,15 +852,31 @@ canvas.addEventListener("pointermove",e=>{
     else { edge.to=null;delete edge.toPort;edge.end=q;targetPort=portUnderPointer(e); }
   }
   else if (g.type==="resize") {
+    if (!g.moved&&Math.hypot(p.x-g.start.x,p.y-g.start.y)*view.scale<4) return;
+    g.moved=true;
     const n=doc.nodes.find(n=>n.id===g.id),minH=["class","interface"].includes(n.type)?80:20;
     n.w=Math.max(20,grid(g.w+p.x-g.start.x));n.h=Math.max(minH,grid(g.h+p.y-g.start.y));
   } else if (g.type==="move") {
+    if (!g.moved&&Math.hypot(p.x-g.start.x,p.y-g.start.y)*view.scale<4) return;
+    g.moved=true;
     const dx=grid(p.x-g.start.x),dy=grid(p.y-g.start.y);
-    for (const original of g.nodes) { const n=doc.nodes.find(n=>n.id===original.id);n.x=grid(original.x+dx);n.y=grid(original.y+dy); }
+    for (const original of g.nodes) {
+      const n=doc.nodes.find(n=>n.id===original.id);
+      n.x=dx?grid(original.x+dx):original.x;n.y=dy?grid(original.y+dy):original.y;
+    }
   }
   render(g.type==="pan"||g.type==="connect");
+}
+
+canvas.addEventListener("pointermove",e=>{
+  if (gesture&&gesture.pointerId!==e.pointerId) return;
+  if (tapStart&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)>6) { tapStart=null;lastTap=null; }
+  if (!gesture) { updateHoverPorts(e);return; }
+  applyGesture(e);
 });
 canvas.addEventListener("pointerup",e=>{
+  if (gesture&&gesture.pointerId!==e.pointerId) return;
+  if (gesture) { applyGesture(e); }
   const tap=tapStart;tapStart=null;
   if (!gesture) { handleTextTap(e,tap);return; }
   const g=gesture;gesture=null;
@@ -873,6 +886,7 @@ canvas.addEventListener("pointerup",e=>{
     if (Math.hypot(point(e).x-g.start.x,point(e).y-g.start.y)*view.scale>=4) {
       if (target) { connect(g.id,target.id,null,null,[],$("edgeRoute").value,g.port,target.port); }
       else { connect(g.id,null,null,snapPoint(point(e)),[],$("edgeRoute").value,g.port); }
+      lastTap=null;return;
     }
   } else if (g.type==="edgeHandle"&&g.moved) {
     const edge=doc.edges.find(item=>item.id===g.id);
@@ -894,13 +908,22 @@ canvas.addEventListener("pointerup",e=>{
   refresh();handleTextTap(e,tap);
 });
 canvas.addEventListener("pointerleave",()=>{if (!gesture) { clearHoverPorts(); }});
-canvas.addEventListener("pointercancel",()=>{
+/** @brief Cancel a captured gesture and restore its original drawing state. */
+function cancelGesture() {
   tapStart=null;lastTap=null;
+  const id=gesture?.pointerId;
   if (gesture?.before) { doc=JSON.parse(gesture.before); }
-  gesture=null;clearConnectionState();refresh();
-});
+  gesture=null;clearConnectionState();
+  if (id!==undefined&&canvas.hasPointerCapture(id)) { canvas.releasePointerCapture(id); }
+  refresh();
+}
+
+for (const type of ["pointercancel","lostpointercapture"]) {
+  canvas.addEventListener(type,e=>{if (gesture?.pointerId===e.pointerId) { cancelGesture(); }});
+}
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
+  if (gesture) return;
   finishInlineEdit(true);
   const r=canvas.getBoundingClientRect();
   if (e.ctrlKey||e.metaKey) { zoom(view.scale*Math.exp(-e.deltaY*.004),e.clientX-r.left,e.clientY-r.top); }
@@ -988,6 +1011,7 @@ $("file").onchange=async e=>{
 document.addEventListener("keydown",e=>{
   if (e.target.closest?.("input,textarea,select,[contenteditable]")) return;
   const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
+  if (gesture) { if (key==="escape") { e.preventDefault();cancelGesture(); }return; }
   if (mod&&key==="z") { e.preventDefault();restore(e.shiftKey?redo:undo,e.shiftKey?undo:redo); }
   else if (mod&&key==="y") { e.preventDefault();restore(redo,undo); }
   else if (mod&&key==="d") { e.preventDefault();duplicate(); }
@@ -1000,7 +1024,7 @@ document.addEventListener("keydown",e=>{
     startInlineEdit(id,node?nodeTextField(node,0):"label");
   }
   else if (key==="delete") { e.preventDefault();$("delete").click(); }
-  else if (key==="escape") { if (gesture?.before) { doc=JSON.parse(gesture.before); } gesture=null;selection.clear();clearConnectionState();refresh(); }
+  else if (key==="escape") { selection.clear();clearConnectionState();render();properties(); }
 });
 try {
   const saved=localStorage.getItem(STORAGE_KEY);

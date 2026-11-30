@@ -34,8 +34,6 @@ nav .tool-group+.tool-group{border-left:1px solid var(--line);padding-left:8px}
 nav .tool-group:last-child{margin-left:auto}
 #zoom{min-width:58px;padding:5px;background:var(--field);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--ink)}
 
-
-
 footer{overflow:visible;padding:3px 12px;min-height:24px}
 #status{white-space:normal;font-size:11px;max-width:220px}
 #status:not(.error){color:var(--signal)}
@@ -64,16 +62,11 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
 #edgeRoute{width:100%;margin-top:6px;min-height:38px}
 .edge-handle{cursor:move}
 
-
-
 /* Outline connection ports. The resize grip sits outside the southeast port. */
 .port{cursor:crosshair}
 .port:hover{fill:#f97316}
 
 @media(max-width:480px){header{flex-wrap:wrap}header .grow{display:none}header .tool-group{margin-left:auto}.brand{flex:none}}
-
-/* Hover ports are drawn in a separate SVG layer under selection/resize handles. */
-#connectionPorts .port{cursor:crosshair}
 
 /* Single, switchable sidebar and direct canvas manipulation. */
 .sidebar-tabs{display:flex;gap:4px;margin-bottom:14px}
@@ -90,3 +83,5 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
 /* Clipboard feedback remains separate from document autosave state. */
 #copyStatus{font-size:11px;color:var(--signal);white-space:normal}
 #copyStatus:empty{display:none}
+
+.version{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}

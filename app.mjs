@@ -16,7 +16,7 @@ let mode = "select", source = null, gesture = null;
 let view = {x:0,y:0,scale:1};
 let snap = true;
 let inlineEdit = null, lastTap = null, tapStart = null;
-let draft = null, draftCursor = null, targetPort = null;
+let draft = null, draftCursor = null, targetPort = null, hoverNode = null;
 
 /** @brief Create a safe SVG element.
  * @param [in] tag Element name.
@@ -194,27 +194,29 @@ function snapPoint(p) { return {x:grid(p.x),y:grid(p.y)}; }
 
 /** @brief Resolve a pointer to a visible port or the nearest port on a hit node.
  * @param [in] event Pointer event.
+ * @param [in] allowInterior Whether to accept clicks inside the node.
+ * @param [in] radius Hit tolerance in screen pixels.
  * @return Node and port identifiers, or null.
  */
-function portUnderPointer(event) {
+function portUnderPointer(event,allowInterior=true,radius=12) {
   const p=point(event),hits=document.elementsFromPoint(event.clientX,event.clientY);
   for (const el of hits) {
     const handle=el.closest?.("[data-port]");
     if (handle) return {id:handle.dataset.port,port:handle.dataset.anchor};
   }
-  let best=null,distance=12/view.scale;
+  let best=null,distance=radius/view.scale;
   for (const n of doc.nodes) {
     const candidate=nearestPort(n,p),d=Math.hypot(candidate.x-p.x,candidate.y-p.y);
     if (d<distance) { best={id:n.id,port:candidate.id};distance=d; }
   }
-  if (best) return best;
+  if (best||!allowInterior) return best;
   const id=hits.map(el=>el.closest?.(".node")?.dataset.id).find(Boolean);
   const n=doc.nodes.find(n=>n.id===id);
   return n?{id,port:nearestPort(n,p).id}:null;
 }
 
 /** @brief Clear unfinished connection state. */
-function cancelDraft() { draft=null;draftCursor=null;source=null;targetPort=null; }
+function cancelDraft() { draft=null;draftCursor=null;source=null;targetPort=null;hoverNode=null; }
 
 /** @brief Complete a pending connection.
  * @param [in] to Destination node ID or null.
@@ -245,6 +247,43 @@ function beginEdgeHandle(handle,event) {
   canvas.setPointerCapture(event.pointerId);
 }
 
+/** @brief Render only connection ports; hovering must not rebuild diagram objects. */
+function renderPorts() {
+  const layer=$("connectionPorts");
+  layer.replaceChildren();
+  if (mode==="pan"||gesture?.type==="pan"||gesture?.type==="move"||gesture?.type==="resize") return;
+  const showAll=mode==="connect"||gesture?.type==="connect"||(gesture?.type==="edgeHandle"&&gesture.kind==="endpoint");
+  for (const n of doc.nodes) {
+    const selected=selection.size===1&&selection.has(n.id);
+    if (!showAll&&!(mode==="select"&&(selected||hoverNode===n.id))) continue;
+    for (const anchor of nodePorts(n)) {
+      const active=targetPort?.id===n.id&&targetPort.port===anchor.id;
+      layer.append(svg("circle",{cx:anchor.x,cy:anchor.y,r:(active?5.5:4)/view.scale,fill:active?"#f97316":"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"port","data-port":n.id,"data-anchor":anchor.id}));
+    }
+  }
+}
+
+/** @brief Reveal ports on hover, retaining the current selection.
+ * @param [in] event Pointer event.
+ */
+function updateHoverPorts(event) {
+  if (event.pointerType==="touch") return;
+  const near=portUnderPointer(event,false,9);
+  const hit=document.elementsFromPoint(event.clientX,event.clientY).map(el=>el.closest?.(".node")?.dataset.id).find(Boolean);
+  const next=near?.id??hit??null;
+  const changed=next!==hoverNode||near?.id!==targetPort?.id||near?.port!==targetPort?.port;
+  if (!changed) return;
+  hoverNode=next;targetPort=near;
+  renderPorts();
+}
+
+/** @brief Clear hover-only connection affordances. */
+function clearHoverPorts() {
+  if (hoverNode===null&&targetPort===null) return;
+  hoverNode=null;targetPort=null;
+  renderPorts();
+}
+
 /** @brief Render the document, view and selection handles. */
 function render() {
   $("world").setAttribute("transform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
@@ -272,14 +311,7 @@ function render() {
     const e=p.edges.find(e=>selection.has(e.id));
     if (e) { renderEdgeHandles(e,map); }
   }
-  const showAll=mode==="connect"||gesture?.type==="connect"||(gesture?.type==="edgeHandle"&&gesture.kind==="endpoint");
-  for (const n of p.nodes) {
-    if (!showAll&&!(mode==="select"&&selection.size===1&&selection.has(n.id))) continue;
-    for (const anchor of nodePorts(n)) {
-      const active=targetPort?.id===n.id&&targetPort.port===anchor.id;
-      $("overlay").append(svg("circle",{cx:anchor.x,cy:anchor.y,r:(active?6:4)/view.scale,fill:active?"#f97316":"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"port","data-port":n.id,"data-anchor":anchor.id}));
-    }
-  }
+  renderPorts();
   if (draft&&draftCursor) {
     const preview={...draft,to:targetPort?.id??null,toPort:targetPort?.port,end:draftCursor,route:draft.points.length?"straight":draft.route};
     const points=edgePath(preview,map);
@@ -576,18 +608,24 @@ canvas.addEventListener("pointerdown",e=>{
     lastTap=null;beginEdgeHandle(handle,e);return;
   }
   const id=e.target.closest("[data-id]")?.dataset.id;
-  const portHandle=e.target.closest("[data-port]"),port=portHandle?.dataset.port,resize=e.target.closest("[data-resize]")?.dataset.resize;
+  const portHandle=e.target.closest("[data-port]"),resize=e.target.closest("[data-resize]")?.dataset.resize;
   const n=doc.nodes.find(n=>n.id===id);
   const p=point(e);
-  if (mode==="select"&&e.button===0&&!e.shiftKey&&!port&&!resize&&id) {
+  // A visible port or a small hit area allows connection directly, including on touch screens.
+  const sourcePort=mode==="select"&&e.button===0&&!e.shiftKey&&!resize
+    ?portHandle?{id:portHandle.dataset.port,port:portHandle.dataset.anchor}
+      :e.target.closest(".edge")?null:portUnderPointer(e,false,e.pointerType==="touch"?12:7)
+    :null;
+  if (mode==="select"&&e.button===0&&!e.shiftKey&&!sourcePort&&!resize&&id) {
     const key=n?nodeTextField(n,p.y-n.y):e.target.closest("[data-text-key]")?.dataset.textKey||"label";
     if (key) { tapStart={id,key,x:e.clientX,y:e.clientY,pointerId:e.pointerId}; }
   }
   if (!tapStart) { lastTap=null; }
   if (mode==="pan"||e.button===1) {
     gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
-  } else if (port&&mode==="select") {
-    gesture={type:"connect",id:port,port:portHandle.dataset.anchor,current:p,start:p};source=port;targetPort=null;
+  } else if (sourcePort) {
+    selection=new Set([sourcePort.id]);
+    gesture={type:"connect",id:sourcePort.id,port:sourcePort.port,current:p,start:p};source=sourcePort.id;targetPort=null;hoverNode=null;
   } else if (mode==="connect") {
     const target=portUnderPointer(e);
     if (!draft) {
@@ -616,6 +654,7 @@ canvas.addEventListener("pointermove",e=>{
   if (tapStart&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)>6) { tapStart=null;lastTap=null; }
   if (!gesture) {
     if (mode==="connect") { targetPort=portUnderPointer(e);if (draft) { draftCursor=snapPoint(point(e)); }render(); }
+    else if (mode==="select") { updateHoverPorts(e); }
     return;
   }
   const p=point(e),g=gesture;
@@ -647,7 +686,7 @@ canvas.addEventListener("pointerup",e=>{
   const g=gesture;gesture=null;
   if (g.type==="connect") {
     const target=portUnderPointer(e);
-    source=null;targetPort=null;
+    source=null;targetPort=null;hoverNode=null;
     if (Math.hypot(point(e).x-g.start.x,point(e).y-g.start.y)*view.scale>=4) {
       if (target) { connect(g.id,target.id,null,null,[],$("edgeRoute").value,g.port,target.port); }
       else { connect(g.id,null,null,snapPoint(point(e)),[],$("edgeRoute").value,g.port); }
@@ -671,6 +710,7 @@ canvas.addEventListener("pointerup",e=>{
   } else if (g.before) { history(g.before); }
   refresh();handleTextTap(e,tap);
 });
+canvas.addEventListener("pointerleave",()=>{if (!gesture&&mode==="select") { clearHoverPorts(); }});
 canvas.addEventListener("pointercancel",()=>{
   tapStart=null;lastTap=null;
   if (gesture?.before) { doc=JSON.parse(gesture.before); }

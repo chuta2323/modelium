@@ -71,3 +71,6 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
 .port:hover{fill:#f97316}
 
 @media(max-width:480px){header{flex-wrap:wrap}header .grow{display:none}header .tool-group{margin-left:auto}.brand{flex:none}}
+
+/* Hover ports are drawn in a separate SVG layer under selection/resize handles. */
+#connectionPorts .port{cursor:crosshair}

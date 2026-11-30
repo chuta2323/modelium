@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds, edgePath, pointOnPath, nodePorts, nearestPort, getPort} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds, edgePath, pointOnPath, nodePorts, nearestPort, getPort, edgeLabelPosition} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";
@@ -162,9 +162,23 @@ function edgeGraphic(e,nodes,interactive) {
   if (e.type==="aggregation"||e.type==="composition") { stroke["marker-start"]="url(#"+(e.type==="aggregation"?"diamond":"filled")+")"; }
   if (interactive) { g.append(svg("polyline",{...coords,fill:"none",stroke:"transparent","stroke-width":16})); }
   g.append(svg("polyline",{...stroke,"stroke-linejoin":"round","stroke-linecap":"round"}));
-  for (const [key,t,ratio] of [["fromLabel",e.fromLabel,.12],["label",e.label,.5],["toLabel",e.toLabel,.88]]) {
-    const pos=pointOnPath(points,ratio);
-    if (t) { g.append(svg("text",{...(interactive?{"data-text-key":key}:{}),x:pos.x,y:pos.y-8,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t)); }
+  return g;
+}
+
+/** @brief Render connector labels above the shapes and below editing handles.
+ * @param [in] e Edge.
+ * @param [in] nodes Node lookup.
+ * @param [in] interactive Include editing targets.
+ * @return SVG group.
+ */
+function edgeLabels(e,nodes,interactive) {
+  const g=svg("g",interactive?{"data-id":e.id,class:"edge"}:{});
+  const points=edgePath(e,nodes);
+  for (const key of ["fromLabel","label","toLabel"]) {
+    const t=e[key];
+    if (!t) continue;
+    const p=edgeLabelPosition(e,key,points);
+    g.append(svg("text",{...(interactive?{"data-text-key":key,class:"edge-label"}:{}),x:p.x,y:p.y,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t));
   }
   return g;
 }
@@ -279,6 +293,7 @@ function render() {
   const p=doc,map=new Map(p.nodes.map(n=>[n.id,n]));
   $("edges").replaceChildren(...p.edges.map(e=>edgeGraphic(e,map,true)));
   $("nodes").replaceChildren();
+  $("edgeLabels").replaceChildren(...p.edges.filter(e=>e.label||e.fromLabel||e.toLabel).map(e=>edgeLabels(e,map,true)));
   $("overlay").replaceChildren();
   for (const n of p.nodes) {
     const g=svg("g",{transform:"translate("+n.x+" "+n.y+")",class:"node","data-id":n.id});
@@ -318,9 +333,8 @@ function render() {
 function textBounds(item,key) {
   if (Object.hasOwn(item,"from")) {
     const points=edgePath(item,new Map(doc.nodes.map(n=>[n.id,n])));
-    const ratio=key==="fromLabel"?.12:key==="toLabel"?.88:.5;
-    const pos=pointOnPath(points,ratio),width=key==="label"?180:90;
-    return {x:pos.x-width/2,y:pos.y-24,w:width,h:24,multiline:false,align:"center"};
+    const pos=edgeLabelPosition(item,key,points),width=key==="label"?180:90;
+    return {x:pos.x-width/2,y:pos.y-16,w:width,h:24,multiline:false,align:"center"};
   }
   return nodeTextBounds(item,key);
 }
@@ -424,6 +438,10 @@ function properties() {
     field("type","接続線","select",EDGES);
     const route=document.createElement("button");route.textContent="経路をリセット";route.type="button";route.onclick=()=>edit(()=>{e.points=[];e.route=$("edgeRoute").value;});box.append(route);
     field("label","ラベル");field("fromLabel","接続元の多重度");field("toLabel","接続先の多重度");
+    if (e.labelOffsets&&Object.keys(e.labelOffsets).length) {
+      const reset=document.createElement("button");reset.type="button";reset.textContent="ラベル位置をリセット";
+      reset.onclick=()=>edit(()=>{delete e.labelOffsets;});box.append(reset);
+    }
   }
 }
 /** @brief Refresh all UI after a document change. */
@@ -517,6 +535,10 @@ function exportSvg() {
   const include=q=>{left=Math.min(left,q.x);top=Math.min(top,q.y);right=Math.max(right,q.x);bottom=Math.max(bottom,q.y);};
   for (const n of p.nodes) { include(n);include({x:n.x+n.w,y:n.y+n.h}); }
   for (const e of p.edges) { for (const q of edgePath(e,nodes)) { include(q); } }
+  for (const label of $("edgeLabels").querySelectorAll("text")) {
+    const box=label.getBBox();
+    include({x:box.x,y:box.y});include({x:box.x+box.width,y:box.y+box.height});
+  }
   const x=left-50,y=top-50,w=right-left+100,h=bottom-top+100;
   const out=svg("svg",{viewBox:[x,y,w,h].join(" "),width:w,height:h});
   const defs=$("defs").cloneNode(true);defs.removeAttribute("id");defs.querySelector("#dots").remove();
@@ -524,6 +546,7 @@ function exportSvg() {
   const map=new Map(p.nodes.map(n=>[n.id,n]));
   for (const e of p.edges) { out.append(edgeGraphic(e,map,false)); }
   for (const n of p.nodes) { const g=graphic(n);g.setAttribute("transform","translate("+n.x+" "+n.y+")");out.append(g); }
+  for (const e of p.edges) { if (e.label||e.fromLabel||e.toLabel) { out.append(edgeLabels(e,map,false)); } }
   download("modelium.svg","image/svg+xml",new XMLSerializer().serializeToString(out));
 }
 
@@ -602,7 +625,7 @@ canvas.addEventListener("pointerdown",e=>{
   const id=e.target.closest("[data-id]")?.dataset.id;
   const portHandle=e.target.closest("[data-port]"),resize=e.target.closest("[data-resize]")?.dataset.resize;
   const n=doc.nodes.find(n=>n.id===id);
-  const p=point(e);
+  const p=point(e),labelKey=e.target.closest("[data-text-key]")?.dataset.textKey;
   // A visible port or a small hit area allows connection directly, including on touch screens.
   const sourcePort=e.button===0&&!e.shiftKey&&!resize
     ?portHandle?{id:portHandle.dataset.port,port:portHandle.dataset.anchor}
@@ -625,7 +648,16 @@ canvas.addEventListener("pointerdown",e=>{
     if (e.shiftKey) {
       if (selection.has(id)) { selection.delete(id); } else { selection.add(id); }
     } else if (!selection.has(id)) { selection=new Set([id]); }
-    if (n&&selection.has(id)) { gesture={type:"move",start:p,before:snapshot(),nodes:doc.nodes.filter(n=>selection.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y}))}; }
+    if (n&&selection.has(id)) {
+      gesture={type:"move",start:p,before:snapshot(),nodes:doc.nodes.filter(n=>selection.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y}))};
+    } else if (labelKey&&!e.shiftKey&&selection.has(id)) {
+      const edge=doc.edges.find(item=>item.id===id);
+      if (edge) {
+        const points=edgePath(edge,new Map(doc.nodes.map(n=>[n.id,n])));
+        const origin=edgeLabelPosition(edge,labelKey,points),offset=edge.labelOffsets?.[labelKey]??{x:0,y:0};
+        gesture={type:"labelMove",id,key:labelKey,start:p,origin,offset:{...offset},before:snapshot(),moved:false};
+      }
+    }
   } else {
     selection.clear();
     gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
@@ -643,6 +675,13 @@ canvas.addEventListener("pointermove",e=>{
   if (g.type==="pan") {
     view.x=g.vx+e.clientX-g.x;view.y=g.vy+e.clientY-g.y;
   } else if (g.type==="connect") { g.current=p;targetPort=portUnderPointer(e); }
+  else if (g.type==="labelMove") {
+    const dx=p.x-g.start.x,dy=p.y-g.start.y;
+    if (!g.moved&&Math.hypot(dx,dy)*view.scale<6) return;
+    g.moved=true;tapStart=null;lastTap=null;
+    const edge=doc.edges.find(item=>item.id===g.id),q=snapPoint({x:g.origin.x+dx,y:g.origin.y+dy});
+    edge.labelOffsets={...edge.labelOffsets,[g.key]:{x:g.offset.x+q.x-g.origin.x,y:g.offset.y+q.y-g.origin.y}};
+  }
   else if (g.type==="edgeHandle") {
     if (!g.moved&&Math.hypot(p.x-g.start.x,p.y-g.start.y)*view.scale<3) return;
     g.moved=true;

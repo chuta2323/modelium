@@ -319,6 +319,13 @@ function normalizeLegacyDocument(data) {
           result[key]=e[key];
         }
       }
+      if (e.labelOffsets!==undefined) {
+        if (!e.labelOffsets||typeof e.labelOffsets!=="object"||Array.isArray(e.labelOffsets)) throw Error("ラベル位置が不正です。");
+        result.labelOffsets={};
+        for (const key of ["label","fromLabel","toLabel"]) {
+          if (Object.hasOwn(e.labelOffsets,key)) { result.labelOffsets[key]=copyPoint(e.labelOffsets[key]); }
+        }
+      }
       if (e.route!==undefined&&!(["straight","orthogonal"].includes(e.route))) throw Error("接続線の経路設定が不正です。");
       if (e.route!==undefined) { result.route=e.route; }
       if (e.points!==undefined) {
@@ -601,4 +608,16 @@ export function pointOnPath(points,ratio) {
     distance-=lengths[i];
   }
   return {...points[points.length-1]};
+}
+
+/** @brief Compute a movable edge label baseline relative to its routed path.
+ * @param [in] edge Connector.
+ * @param [in] key Label field.
+ * @param [in] points Ordered path points.
+ * @return Label baseline coordinates.
+ */
+export function edgeLabelPosition(edge,key,points) {
+  const ratio=key==="fromLabel"?.12:key==="toLabel"?.88:.5;
+  const p=pointOnPath(points,ratio),offset=edge.labelOffsets?.[key];
+  return {x:p.x+(offset?.x??0),y:p.y-8+(offset?.y??0)};
 }

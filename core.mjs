@@ -312,6 +312,13 @@ function normalizeLegacyDocument(data) {
       const result={id:e.id,from:e.from,to:e.to,type:e.type,label:string(e.label,1000),fromLabel:string(e.fromLabel,100),toLabel:string(e.toLabel,100)};
       if (e.from===null) { result.start=copyPoint(e.start); }
       if (e.to===null) { result.end=copyPoint(e.end); }
+      for (const [side,key] of [["from","fromPort"],["to","toPort"]]) {
+        if (e[key]!==undefined) {
+          const n=nodes.find(n=>n.id===e[side]);
+          if (!getPort(n,e[key])) throw Error("接続ポートが不正です。");
+          result[key]=e[key];
+        }
+      }
       if (e.route!==undefined&&!(["straight","orthogonal"].includes(e.route))) throw Error("接続線の経路設定が不正です。");
       if (e.route!==undefined) { result.route=e.route; }
       if (e.points!==undefined) {
@@ -429,7 +436,99 @@ function copyPoint(p) {
   return {x:p.x,y:p.y};
 }
 
-/** @brief Compute a routed edge with optional fixed bends and free endpoints.
+/** @brief Return stable outline connection ports.
+ * @param [in] n Diagram node.
+ * @return Port IDs and document-space coordinates.
+ */
+export function nodePorts(n) {
+  const {x,y,w,h,type}=n;
+  let vertices;
+  if (type==="decision") {
+    vertices=[[w/2,0],[w,h/2],[w/2,h],[0,h/2]];
+  } else if (type==="io") {
+    const s=Math.min(20,w/4);
+    vertices=[[s,0],[w,0],[w-s,h],[0,h]];
+  } else if (type==="note") {
+    vertices=[[0,0],[w-15,0],[w,15],[w,h],[0,h]];
+  } else if (type==="package") {
+    vertices=[[0,0],[w*.43,0],[w*.5,14],[w,14],[w,h],[0,h]];
+  }
+  if (vertices) {
+    return vertices.flatMap(([vx,vy],i)=>{
+      const [nx,ny]=vertices[(i+1)%vertices.length];
+      return [{id:"v"+i,x:x+vx,y:y+vy},{id:"m"+i,x:x+(vx+nx)/2,y:y+(vy+ny)/2}];
+    });
+  }
+  const positions=[["nw",0,0],["n",.5,0],["ne",1,0],["e",1,.5],["se",1,1],["s",.5,1],["sw",0,1],["w",0,.5]];
+  return positions.map(([id,u,v])=>{
+    let px=u*w,py=v*h;
+    if (["usecase","start","end"].includes(type)) {
+      const rx=w/2-(type==="usecase"?0:1),ry=h/2-(type==="usecase"?0:1);
+      const dx=u-.5,dy=v-.5,length=Math.hypot(dx,dy);
+      px=w/2+rx*dx/length;py=h/2+ry*dy/length;
+    } else if (["terminal","state","action"].includes(type)&&u!==.5&&v!==.5) {
+      const r=Math.min(type==="terminal"?Infinity:12,w/2,h/2),d=r*(1-Math.SQRT1_2);
+      px+=u===0?d:-d;py+=v===0?d:-d;
+    }
+    return {id,x:x+px,y:y+py};
+  });
+}
+
+/** @brief Find a saved connection port on a node.
+ * @param [in] node Diagram node.
+ * @param [in] id Port identifier.
+ * @return Port or undefined for an automatic attachment.
+ */
+export function getPort(node,id) {
+  return node&&id?nodePorts(node).find(p=>p.id===id):undefined;
+}
+
+/** @brief Find the nearest fixed connection point on a node.
+ * @param [in] node Diagram node.
+ * @param [in] point Pointer in document coordinates.
+ * @return Nearest port.
+ */
+export function nearestPort(node,point) {
+  return nodePorts(node).reduce((best,p)=>Math.hypot(p.x-point.x,p.y-point.y)<Math.hypot(best.x-point.x,best.y-point.y)?p:best);
+}
+
+/** @brief Compute an outward axis-aligned escape point.
+ * @param [in] node Diagram node.
+ * @param [in] p Port.
+ * @param [in] gap Distance outside the bounding box.
+ * @return Escape point and perimeter side.
+ */
+function portEscape(node,p,gap) {
+  const dx=(p.x-node.x-node.w/2)/(node.w/2),dy=(p.y-node.y-node.h/2)/(node.h/2);
+  if (Math.abs(dx)>=Math.abs(dy)) {
+    return {x:dx>=0?node.x+node.w+gap:node.x-gap,y:p.y,side:dx>=0?1:3};
+  }
+  return {x:p.x,y:dy>=0?node.y+node.h+gap:node.y-gap,side:dy>=0?2:0};
+}
+
+/** @brief Route a self-connection outside its node.
+ * @param [in] node Diagram node.
+ * @param [in] a Start port.
+ * @param [in] b End port.
+ * @return Intermediate route points.
+ */
+function selfPortBends(node,a,b) {
+  const gap=40,s=portEscape(node,a,gap),t=portEscape(node,b,gap);
+  const x=node.x-gap,y=node.y-gap,w=node.w+gap*2,h=node.h+gap*2;
+  const corners=[{x:x+w,y},{x:x+w,y:y+h},{x,y:y+h},{x,y}];
+  const along=(p)=>[p.x-x,p.y-y,x+w-p.x,y+h-p.y][p.side];
+  const points=[{x:s.x,y:s.y}];
+  let side=s.side;
+  if (side!==t.side||along(t)<=along(s)) {
+    do {
+      points.push(corners[side]);side=(side+1)%4;
+    } while (side!==t.side);
+  }
+  points.push({x:t.x,y:t.y});
+  return points;
+}
+
+/** @brief Compute a routed connector with optional fixed outline ports.
  * @param [in] e Edge.
  * @param [in] nodes Node lookup.
  * @return Ordered path points.
@@ -437,10 +536,40 @@ function copyPoint(p) {
 export function edgePath(e,nodes) {
   const a=nodes.get(e.from),b=nodes.get(e.to);
   const center=n=>({x:n.x+n.w/2,y:n.y+n.h/2});
-  const ac=a?center(a):e.start,bc=b?center(b):e.end;
+  const ap=getPort(a,e.fromPort),bp=getPort(b,e.toPort);
+  const ac=ap??(a?center(a):e.start),bc=bp??(b?center(b):e.end);
+  const target=p=>({x:p.x,y:p.y,w:0,h:0});
   let bends=e.points??[];
+  if (!bends.length&&a&&b&&a===b&&(ap||bp)) {
+    const start=ap??getPort(a,nodePorts(a).reduce((best,p)=>p.x>best.x?p:best).id);
+    const end=bp??getPort(b,nodePorts(b).reduce((best,p)=>p.y<best.y?p:best).id);
+    return [start,...selfPortBends(a,start,end),end].map(p=>({x:p.x,y:p.y}));
+  }
   if (a&&b&&a===b&&!bends.length) {
     bends=[{x:a.x+a.w+40,y:ac.y},{x:a.x+a.w+40,y:a.y-40},{x:ac.x,y:a.y-40}];
+  } else if (!bends.length&&e.route==="orthogonal"&&(ap||bp)) {
+    const start=ap?portEscape(a,ap,20):ac,end=bp?portEscape(b,bp,20):bc;
+    const horizontal=p=>p.side===1||p.side===3;
+    const sH=ap?horizontal(start):bp?!horizontal(end):true;
+    const tH=bp?horizontal(end):!sH;
+    bends=[{x:start.x,y:start.y}];
+    if (sH===tH) {
+      if (sH) {
+        const x=(start.x+end.x)/2;
+        bends.push({x,y:start.y},{x,y:end.y});
+      } else {
+        const y=(start.y+end.y)/2;
+        bends.push({x:start.x,y},{x:end.x,y});
+      }
+    } else {
+      bends.push(sH?{x:end.x,y:start.y}:{x:start.x,y:end.y});
+    }
+    bends.push({x:end.x,y:end.y});
+    // For legacy automatic ends, the adjacent point must lie outside the node.
+    if (a&&!ap) { bends.shift(); }
+    if (b&&!bp) { bends.pop(); }
+    if (!a&&!ap) { bends.shift(); }
+    if (!b&&!bp) { bends.pop(); }
   } else if (!bends.length&&e.route==="orthogonal"&&ac.x!==bc.x&&ac.y!==bc.y) {
     if (Math.abs(bc.x-ac.x)>Math.abs(bc.y-ac.y)) {
       const x=(ac.x+bc.x)/2;
@@ -450,10 +579,9 @@ export function edgePath(e,nodes) {
       bends=[{x:ac.x,y},{x:bc.x,y}];
     }
   }
-  const target=p=>({x:p.x,y:p.y,w:0,h:0});
-  const first=a?boundary(a,target(bends[0]??bc)):ac;
-  const last=b?boundary(b,target(bends[bends.length-1]??ac)):bc;
-  return [first,...bends,last];
+  const first=ap??(a?boundary(a,target(bends[0]??bc)):ac);
+  const last=bp??(b?boundary(b,target(bends[bends.length-1]??ac)):bc);
+  return [first,...bends,last].map(p=>({x:p.x,y:p.y}));
 }
 
 /** @brief Locate a label along a polyline by distance.

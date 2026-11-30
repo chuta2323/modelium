@@ -65,3 +65,7 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
 .edge-handle{cursor:move}
 #finishLine{position:absolute;right:12px;bottom:12px;z-index:1;background:var(--surface);color:var(--accent);border-color:var(--accent)}
 #hint{max-width:calc(100% - 74px)}
+
+/* Outline connection ports. The resize grip sits outside the southeast port. */
+.port{cursor:crosshair}
+.port:hover{fill:#f97316}

@@ -12,11 +12,10 @@ let doc = createDocument();
 let deferredMigration = false;
 let selection = new Set();
 let undo = [], redo = [];
-let mode = "select", source = null, gesture = null;
+let source = null, gesture = null;
 let view = {x:0,y:0,scale:1};
-let snap = true;
 let inlineEdit = null, lastTap = null, tapStart = null;
-let draft = null, draftCursor = null, targetPort = null, hoverNode = null;
+let targetPort = null, hoverNode = null;
 
 /** @brief Create a safe SVG element.
  * @param [in] tag Element name.
@@ -80,7 +79,7 @@ function restore(from,to) {
   if (!from.length) return;
   to.push(snapshot());
   doc=JSON.parse(from.pop());
-  selection.clear();cancelDraft();
+  selection.clear();clearConnectionState();
   refresh();
 }
 /** @brief Create reusable SVG definitions. */
@@ -215,20 +214,8 @@ function portUnderPointer(event,allowInterior=true,radius=12) {
   return n?{id,port:nearestPort(n,p).id}:null;
 }
 
-/** @brief Clear unfinished connection state. */
-function cancelDraft() { draft=null;draftCursor=null;source=null;targetPort=null;hoverNode=null; }
-
-/** @brief Complete a pending connection.
- * @param [in] to Destination node ID or null.
- * @param [in] end Free endpoint.
- * @param [in] toPort Destination port identifier.
- */
-function finishDraft(to,end,toPort) {
-  if (!draft) return;
-  const next=draft;
-  cancelDraft();
-  connect(next.from,to,next.start,end,next.points,next.route,next.fromPort,toPort);
-}
+/** @brief Clear transient connection and hover state. */
+function clearConnectionState() { source=null;targetPort=null;hoverNode=null; }
 
 /** @brief Insert or move an edge handle as one undoable gesture.
  * @param [in] handle SVG handle.
@@ -251,11 +238,11 @@ function beginEdgeHandle(handle,event) {
 function renderPorts() {
   const layer=$("connectionPorts");
   layer.replaceChildren();
-  if (mode==="pan"||gesture?.type==="pan"||gesture?.type==="move"||gesture?.type==="resize") return;
-  const showAll=mode==="connect"||gesture?.type==="connect"||(gesture?.type==="edgeHandle"&&gesture.kind==="endpoint");
+  if (gesture?.type==="pan"||gesture?.type==="move"||gesture?.type==="resize") return;
+  const showAll=gesture?.type==="connect"||(gesture?.type==="edgeHandle"&&gesture.kind==="endpoint");
   for (const n of doc.nodes) {
     const selected=selection.size===1&&selection.has(n.id);
-    if (!showAll&&!(mode==="select"&&(selected||hoverNode===n.id))) continue;
+    if (!showAll&&!selected&&hoverNode!==n.id) continue;
     for (const anchor of nodePorts(n)) {
       const active=targetPort?.id===n.id&&targetPort.port===anchor.id;
       layer.append(svg("circle",{cx:anchor.x,cy:anchor.y,r:(active?5.5:4)/view.scale,fill:active?"#f97316":"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"port","data-port":n.id,"data-anchor":anchor.id}));
@@ -289,7 +276,6 @@ function render() {
   $("world").setAttribute("transform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("dots").setAttribute("patternTransform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("zoom").textContent=Math.round(view.scale*100)+"%";
-  $("finishLine").hidden=!draft||mode!=="connect";
   const p=doc,map=new Map(p.nodes.map(n=>[n.id,n]));
   $("edges").replaceChildren(...p.edges.map(e=>edgeGraphic(e,map,true)));
   $("nodes").replaceChildren();
@@ -301,22 +287,17 @@ function render() {
       const overlay=svg("g",{transform:"translate("+n.x+" "+n.y+")"});
       const color="#f97316",r=5/view.scale;
       overlay.append(svg("rect",{x:-2,y:-2,width:n.w+4,height:n.h+4,fill:"none",stroke:color,"stroke-width":1.5/view.scale,"pointer-events":"none"}));
-      if (selection.size===1&&mode==="select") {
+      if (selection.size===1) {
         overlay.append(svg("rect",{x:n.w+9/view.scale,y:n.h+9/view.scale,width:r*2,height:r*2,fill:"white",stroke:color,class:"resize","data-resize":n.id}));
       }
       $("overlay").append(overlay);
     }
   }
-  if (selection.size===1&&mode==="select") {
+  if (selection.size===1) {
     const e=p.edges.find(e=>selection.has(e.id));
     if (e) { renderEdgeHandles(e,map); }
   }
   renderPorts();
-  if (draft&&draftCursor) {
-    const preview={...draft,to:targetPort?.id??null,toPort:targetPort?.port,end:draftCursor,route:draft.points.length?"straight":draft.route};
-    const points=edgePath(preview,map);
-    $("overlay").append(svg("polyline",{points:points.map(p=>p.x+","+p.y).join(" "),fill:"none",stroke:"#f97316","stroke-width":2/view.scale,"stroke-dasharray":"5 4","pointer-events":"none"}));
-  }
   if (gesture?.type==="connect") {
     const n=map.get(gesture.id),q=gesture.current;
     if (n&&q) {
@@ -378,7 +359,7 @@ function finishInlineEdit(commit) {
  * @param [in] key Text field to edit.
  */
 function startInlineEdit(id,key) {
-  if (!key||mode!=="select") return;
+  if (!key) return;
   finishInlineEdit(true);
   const p=doc,item=p.nodes.find(n=>n.id===id)||p.edges.find(e=>e.id===id);
   if (!item) return;
@@ -455,11 +436,11 @@ function point(e) {
   const r=canvas.getBoundingClientRect();
   return {x:(e.clientX-r.left-view.x)/view.scale,y:(e.clientY-r.top-view.y)/view.scale};
 }
-/** @brief Apply optional grid snapping.
+/** @brief Apply mandatory grid snapping.
  * @param [in] value Coordinate.
  * @return Snapped coordinate.
  */
-function grid(value) { return snap?Math.round(value/GRID_SIZE)*GRID_SIZE:value; }
+function grid(value) { return Math.round(value/GRID_SIZE)*GRID_SIZE; }
 /** @brief Add a node.
  * @param [in] type Node type.
  * @param [in] pos Document position.
@@ -472,7 +453,7 @@ function addNode(type,pos) {
     doc.nodes.push({id,type,x:grid(pos.x-w/2),y:grid(pos.y-h/2),w,h,label:["start","end","fork"].includes(type)?"":name,attributes:"",operations:""});
     selection=new Set([id]);source=null;
   });
-  if (matchMedia("(max-width:760px)").matches) { setPanelVisible("palettePanel",false); }
+  if (matchMedia("(max-width:760px)").matches) { setSidebarVisible(false); }
 }
 /** @brief Create a connected or free line.
  * @param [in] from Source node identifier or null.
@@ -495,16 +476,7 @@ function connect(from,to,start=null,end=null,points=[],route=$("edgeRoute").valu
   if (to===null) { edge.end={...end}; }
   if (from!==null&&fromPort) { edge.fromPort=fromPort; }
   if (to!==null&&toPort) { edge.toPort=toPort; }
-  edit(()=>{doc.edges.push(edge);selection=new Set([id]);cancelDraft();});
-}
-/** @brief Switch editor interaction mode.
- * @param [in] next Mode.
- */
-function setMode(next) {
-  mode=next;cancelDraft();
-  for (const key of ["select","connect","pan"]) { $(key).setAttribute("aria-pressed",String(key===next)); }
-  $("hint").textContent=next==="connect"?"接続点 → 空白で中継点 → 接続点で確定／Enterで自由端・Escで中止":next==="pan"?"ドラッグでキャンバスを移動":"";
-  render();
+  edit(()=>{doc.edges.push(edge);selection=new Set([id]);clearConnectionState();});
 }
 /** @brief Zoom about a viewport coordinate.
  * @param [in] scale Requested scale.
@@ -555,12 +527,27 @@ function exportSvg() {
   download("modelium.svg","image/svg+xml",new XMLSerializer().serializeToString(out));
 }
 
+/** @brief Add a free connector centered at a canvas position.
+ * @param [in] pos Position in document coordinates.
+ */
+function addFreeLine(pos) {
+  const a=snapPoint({x:pos.x-60,y:pos.y}),b={x:a.x+120,y:a.y};
+  connect(null,null,a,b,[],$("edgeRoute").value);
+  if (matchMedia("(max-width:760px)").matches) { setSidebarVisible(false); }
+}
+
 /** @brief Render the selected diagram palette without changing the drawing. */
 function renderPalette() {
   const selected=PALETTE_GROUPS.flatMap(group=>group.items).find(item=>item.id===$("paletteType").value);
   const types=selected?selected.shapes:Object.keys(SHAPES);
   if (selected?.id==="flowchart"||selected?.id==="activity"||selected?.id==="state") { $("edgeType").value="flow";$("edgeRoute").value="orthogonal"; }
   $("palette").replaceChildren();
+  const free=document.createElement("button");free.type="button";free.draggable=true;free.title="自由線を追加";free.setAttribute("aria-label","自由線を追加");
+  const preview=svg("svg",{viewBox:"0 0 48 32","aria-hidden":"true"});preview.append(svg("path",{d:"M5 24 L43 8",fill:"none",stroke:"#333","stroke-width":1.5}));
+  free.append(preview,document.createTextNode("自由線"));
+  free.onclick=()=>addFreeLine({x:(canvas.clientWidth/2-view.x)/view.scale,y:(canvas.clientHeight/2-view.y)/view.scale});
+  free.ondragstart=e=>e.dataTransfer.setData("application/x-modelium-shape","free-line");
+  $("palette").append(free);
   $("paletteNotice").textContent=selected?.partial?"専用図形・操作は順次対応予定。":"";
   for (const type of types) {
     const [name,w,h]=SHAPES[type];
@@ -595,7 +582,12 @@ for (const [value,name] of Object.entries(EDGES)) {
   const o=document.createElement("option");o.value=value;o.textContent=name;$("edgeType").append(o);
 }
 canvas.addEventListener("dragover",e=>e.preventDefault());
-canvas.addEventListener("drop",e=>{e.preventDefault();addNode(e.dataTransfer.getData("application/x-modelium-shape"),point(e));});
+canvas.addEventListener("drop",e=>{
+  e.preventDefault();
+  const type=e.dataTransfer.getData("application/x-modelium-shape"),pos=point(e);
+  if (type==="free-line") { addFreeLine(pos); }
+  else { addNode(type,pos); }
+});
 canvas.setAttribute("tabindex","0");
 document.addEventListener("pointerdown",e=>{
   if (inlineEdit&&e.target!==inlineEdit.input) { finishInlineEdit(true); }
@@ -604,7 +596,7 @@ canvas.addEventListener("pointerdown",e=>{
   if (gesture||![0,1].includes(e.button)) return;
   tapStart=null;
   const handle=e.target.closest("[data-edge-handle]");
-  if (handle&&mode==="select"&&e.button===0) {
+  if (handle&&e.button===0) {
     lastTap=null;beginEdgeHandle(handle,e);return;
   }
   const id=e.target.closest("[data-id]")?.dataset.id;
@@ -612,32 +604,20 @@ canvas.addEventListener("pointerdown",e=>{
   const n=doc.nodes.find(n=>n.id===id);
   const p=point(e);
   // A visible port or a small hit area allows connection directly, including on touch screens.
-  const sourcePort=mode==="select"&&e.button===0&&!e.shiftKey&&!resize
+  const sourcePort=e.button===0&&!e.shiftKey&&!resize
     ?portHandle?{id:portHandle.dataset.port,port:portHandle.dataset.anchor}
       :e.target.closest(".edge")?null:portUnderPointer(e,false,e.pointerType==="touch"?12:7)
     :null;
-  if (mode==="select"&&e.button===0&&!e.shiftKey&&!sourcePort&&!resize&&id) {
+  if (e.button===0&&!e.shiftKey&&!sourcePort&&!resize&&id) {
     const key=n?nodeTextField(n,p.y-n.y):e.target.closest("[data-text-key]")?.dataset.textKey||"label";
     if (key) { tapStart={id,key,x:e.clientX,y:e.clientY,pointerId:e.pointerId}; }
   }
   if (!tapStart) { lastTap=null; }
-  if (mode==="pan"||e.button===1) {
+  if (e.button===1) {
     gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
   } else if (sourcePort) {
     selection=new Set([sourcePort.id]);
     gesture={type:"connect",id:sourcePort.id,port:sourcePort.port,current:p,start:p};source=sourcePort.id;targetPort=null;hoverNode=null;
-  } else if (mode==="connect") {
-    const target=portUnderPointer(e);
-    if (!draft) {
-      draft={from:target?.id??null,fromPort:target?.port,start:target?null:snapPoint(p),points:[],route:$("edgeRoute").value};
-      source=target?.id??null;draftCursor=snapPoint(p);targetPort=null;render();
-    } else if (target) {
-      finishDraft(target.id,null,target.port);
-    } else {
-      if (draft.points.length<200) { draft.points.push(snapPoint(p)); }
-      draftCursor=snapPoint(p);targetPort=null;render();
-    }
-    return;
   } else if (resize) {
     const item=doc.nodes.find(n=>n.id===resize);
     gesture={type:"resize",id:resize,start:p,w:item.w,h:item.h,before:snapshot()};
@@ -646,15 +626,17 @@ canvas.addEventListener("pointerdown",e=>{
       if (selection.has(id)) { selection.delete(id); } else { selection.add(id); }
     } else if (!selection.has(id)) { selection=new Set([id]); }
     if (n&&selection.has(id)) { gesture={type:"move",start:p,before:snapshot(),nodes:doc.nodes.filter(n=>selection.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y}))}; }
-  } else { selection.clear(); }
+  } else {
+    selection.clear();
+    gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
+  }
   if (gesture) { canvas.setPointerCapture(e.pointerId); }
   render();properties();
 });
 canvas.addEventListener("pointermove",e=>{
   if (tapStart&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)>6) { tapStart=null;lastTap=null; }
   if (!gesture) {
-    if (mode==="connect") { targetPort=portUnderPointer(e);if (draft) { draftCursor=snapPoint(point(e)); }render(); }
-    else if (mode==="select") { updateHoverPorts(e); }
+    updateHoverPorts(e);
     return;
   }
   const p=point(e),g=gesture;
@@ -676,7 +658,7 @@ canvas.addEventListener("pointermove",e=>{
     n.w=Math.max(20,grid(g.w+p.x-g.start.x));n.h=Math.max(minH,grid(g.h+p.y-g.start.y));
   } else if (g.type==="move") {
     const dx=grid(p.x-g.start.x),dy=grid(p.y-g.start.y);
-    for (const original of g.nodes) { const n=doc.nodes.find(n=>n.id===original.id);n.x=original.x+dx;n.y=original.y+dy; }
+    for (const original of g.nodes) { const n=doc.nodes.find(n=>n.id===original.id);n.x=grid(original.x+dx);n.y=grid(original.y+dy); }
   }
   render();
 });
@@ -710,11 +692,11 @@ canvas.addEventListener("pointerup",e=>{
   } else if (g.before) { history(g.before); }
   refresh();handleTextTap(e,tap);
 });
-canvas.addEventListener("pointerleave",()=>{if (!gesture&&mode==="select") { clearHoverPorts(); }});
+canvas.addEventListener("pointerleave",()=>{if (!gesture) { clearHoverPorts(); }});
 canvas.addEventListener("pointercancel",()=>{
   tapStart=null;lastTap=null;
   if (gesture?.before) { doc=JSON.parse(gesture.before); }
-  gesture=null;cancelDraft();refresh();
+  gesture=null;clearConnectionState();refresh();
 });
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
@@ -723,9 +705,6 @@ canvas.addEventListener("wheel",e=>{
   if (e.ctrlKey||e.metaKey) { zoom(view.scale*Math.exp(-e.deltaY*.004),e.clientX-r.left,e.clientY-r.top); }
   else { view.x-=e.deltaX;view.y-=e.deltaY;render(); }
 },{passive:false});
-$("finishLine").onclick=()=>{ if (draft) { const end=draft.points.pop()??draftCursor;if (end) { finishDraft(null,end); } } };
-for (const key of ["select","connect","pan"]) { $(key).onclick=()=>setMode(key); }
-$("snap").onclick=()=>{snap=!snap;$("snap").setAttribute("aria-pressed",String(snap));};
 $("undo").onclick=()=>restore(undo,redo);
 $("redo").onclick=()=>restore(redo,undo);
 $("delete").onclick=()=>edit(()=>{deleteItems(doc,selection);selection.clear();});
@@ -733,28 +712,34 @@ $("duplicate").onclick=duplicate;
 $("minus").onclick=()=>zoom(view.scale/1.25);
 $("plus").onclick=()=>zoom(view.scale*1.25);
 $("zoom").onclick=()=>{view={x:0,y:0,scale:1};render();};
-/** @brief Synchronize panel button state with actual visibility. */
+/** @brief Synchronize the single sidebar toggle with visibility. */
 function syncPanelButtons() {
-  for (const [id,panel] of [["paletteToggle","palettePanel"],["propertiesToggle","propertiesPanel"]]) {
-    $(id).setAttribute("aria-pressed",String(!$(panel).hidden));
-  }
+  $("paletteToggle").setAttribute("aria-pressed",String(!$("sidebar").hidden));
 }
 
-/** @brief Set panel visibility, avoiding overlapping drawers on narrow screens.
- * @param [in] panel Panel element ID.
+/** @brief Show or hide the combined sidebar.
  * @param [in] visible Requested visibility.
  */
-function setPanelVisible(panel,visible) {
-  if (visible&&matchMedia("(max-width:760px)").matches) {
-    $(panel==="palettePanel"?"propertiesPanel":"palettePanel").hidden=true;
-  }
-  $(panel).hidden=!visible;
+function setSidebarVisible(visible) {
+  $("sidebar").hidden=!visible;
   syncPanelButtons();
 }
 
-for (const [id,panel] of [["paletteToggle","palettePanel"],["propertiesToggle","propertiesPanel"]]) {
-  $(id).onclick=()=>setPanelVisible(panel,$(panel).hidden);
+/** @brief Switch between shape and property views without changing selection.
+ * @param [in] tab Sidebar view identifier.
+ */
+function setSidebarTab(tab) {
+  const shapes=tab==="shapes";
+  $("palettePanel").hidden=!shapes;
+  $("propertiesPanel").hidden=shapes;
+  $("shapesTab").setAttribute("aria-pressed",String(shapes));
+  $("propertiesTab").setAttribute("aria-pressed",String(!shapes));
 }
+
+$("paletteToggle").onclick=()=>setSidebarVisible($("sidebar").hidden);
+$("shapesTab").onclick=()=>setSidebarTab("shapes");
+$("propertiesTab").onclick=()=>setSidebarTab("properties");
+
 /** @brief Read a drawing, optionally selecting one from a legacy file.
  * @param [in] data Parsed file or browser storage.
  * @param [in] local Whether this is a legacy autosave.
@@ -780,7 +765,7 @@ function readDrawing(data,local=false) {
 
 $("new").onclick=()=>{
   if (!confirm("新しいドキュメントを作成しますか？ 必要な場合は先にJSONを保存してください。")) return;
-  edit(()=>{doc=createDocument();selection.clear();cancelDraft();view={x:0,y:0,scale:1};});
+  edit(()=>{doc=createDocument();selection.clear();clearConnectionState();view={x:0,y:0,scale:1};});
 };
 $("save").onclick=()=>download("modelium.json","application/json",JSON.stringify(doc,null,2));
 $("export").onclick=exportSvg;
@@ -793,7 +778,7 @@ $("file").onchange=async e=>{
     const next=readDrawing(JSON.parse(await file.text()));
     if (!next) return;
     if (!confirm("現在のドキュメントを読み込んだファイルに置き換えますか？")) return;
-    edit(()=>{doc=next;selection.clear();cancelDraft();view={x:0,y:0,scale:1};});
+    edit(()=>{doc=next;selection.clear();clearConnectionState();view={x:0,y:0,scale:1};});
   } catch (error) { alert("読み込み失敗: "+error.message); }
 };
 document.addEventListener("keydown",e=>{
@@ -804,18 +789,13 @@ document.addEventListener("keydown",e=>{
   else if (mod&&key==="d") { e.preventDefault();duplicate(); }
   else if (mod&&key==="s") { e.preventDefault();$("save").click(); }
   else if (mod&&key==="a") { e.preventDefault();selection=new Set([...doc.nodes,...doc.edges].map(n=>n.id));render();properties(); }
-  else if (key==="enter"&&mode==="connect"&&draft) {
-    e.preventDefault();
-    const end=draft.points.pop()??draftCursor;
-    if (end) { finishDraft(null,end); }
-  }
-  else if (key==="f2"&&selection.size===1&&mode==="select") {
+  else if (key==="f2"&&selection.size===1) {
     e.preventDefault();
     const id=[...selection][0],node=doc.nodes.find(n=>n.id===id);
     startInlineEdit(id,node?nodeTextField(node,0):"label");
   }
   else if (key==="delete") { e.preventDefault();$("delete").click(); }
-  else if (key==="escape") { selection.clear();setMode("select");properties(); }
+  else if (key==="escape") { if (gesture?.before) { doc=JSON.parse(gesture.before); } gesture=null;selection.clear();clearConnectionState();refresh(); }
 });
 try {
   const saved=localStorage.getItem(STORAGE_KEY);
@@ -830,5 +810,5 @@ try {
     }
   }
 } catch (error) { alert("自動保存の読み込みに失敗しました: "+error.message); }
-if (matchMedia("(max-width:760px)").matches) { $("palettePanel").hidden=true;$("propertiesPanel").hidden=true; }
-setMode("select");refresh();
+if (matchMedia("(max-width:760px)").matches) { setSidebarVisible(false); }
+refresh();

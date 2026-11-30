@@ -55,3 +55,8 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
   #status.error{position:fixed;bottom:58px;right:8px;max-width:calc(100vw - 16px);padding:6px;background:var(--surface);border:1px solid var(--line);z-index:3}
 }
 @media(max-width:340px){header{flex-wrap:wrap}header .grow{display:none}header .tool-group{margin-left:auto}}
+
+/* In-place text editing uses native controls for IME, selection and keyboard input. */
+.inline-editor{position:absolute;z-index:1;margin:0;padding:1px 3px;border:1px solid #f97316;border-radius:2px;background:#fff;color:#252525;color-scheme:light;font-family:system-ui,sans-serif;resize:none;min-height:0;box-shadow:0 0 0 1px #f9731644;outline:none;overflow:auto}
+.inline-editor:focus-visible{outline:1px solid #f97316;outline-offset:0}
+#canvas:focus{outline:none}

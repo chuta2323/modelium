@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, deleteItems, boundary} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, deleteItems, boundary, nodeTextField, nodeTextBounds} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v1";
@@ -13,6 +13,7 @@ let undo = [], redo = [];
 let mode = "select", source = null, gesture = null;
 let view = {x:0,y:0,scale:1};
 let snap = true;
+let inlineEdit = null, lastTap = null, tapStart = null;
 
 /** @brief Create a safe SVG element.
  * @param [in] tag Element name.
@@ -158,8 +159,8 @@ function edgeGraphic(e,nodes,interactive) {
   if (e.type==="aggregation"||e.type==="composition") { stroke["marker-start"]="url(#"+(e.type==="aggregation"?"diamond":"filled")+")"; }
   if (interactive) { g.append(svg("line",{...coords,stroke:"transparent","stroke-width":16})); }
   g.append(svg("line",stroke));
-  for (const [t,ratio] of [[e.fromLabel,.12],[e.label,.5],[e.toLabel,.88]]) {
-    if (t) { g.append(svg("text",{x:a.x+(b.x-a.x)*ratio,y:a.y+(b.y-a.y)*ratio-8,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t)); }
+  for (const [key,t,ratio] of [["fromLabel",e.fromLabel,.12],["label",e.label,.5],["toLabel",e.toLabel,.88]]) {
+    if (t) { g.append(svg("text",{...(interactive?{"data-text-key":key}:{}),x:a.x+(b.x-a.x)*ratio,y:a.y+(b.y-a.y)*ratio-8,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t)); }
   }
   return g;
 }
@@ -194,7 +195,100 @@ function render() {
   }
   $("delete").disabled=!selection.size;
   $("duplicate").disabled=!p.nodes.some(n=>selection.has(n.id));
+  positionInlineEditor();
 }
+
+/** @brief Determine the text editor geometry for a selected item.
+ * @param [in] item Node or edge.
+ * @param [in] key Text field.
+ * @return Document-space bounds.
+ */
+function textBounds(item,key) {
+  if (Object.hasOwn(item,"from")) {
+    const p=page(),a=p.nodes.find(n=>n.id===item.from),b=p.nodes.find(n=>n.id===item.to);
+    const start=boundary(a,b),end=boundary(b,a);
+    const ratio=key==="fromLabel"?.12:key==="toLabel"?.88:.5;
+    const width=key==="label"?Math.max(110,Math.min(260,Math.hypot(end.x-start.x,end.y-start.y))):90;
+    return {x:start.x+(end.x-start.x)*ratio-width/2,y:start.y+(end.y-start.y)*ratio-24,w:width,h:24,multiline:false,align:"center"};
+  }
+  return nodeTextBounds(item,key);
+}
+
+/** @brief Place the HTML text input over its SVG text compartment. */
+function positionInlineEditor() {
+  if (!inlineEdit) return;
+  const {input,item,key}=inlineEdit,b=textBounds(item,key);
+  const width=Math.max(48,b.w*view.scale),height=Math.max(b.multiline?44:26,b.h*view.scale);
+  const left=b.x*view.scale+view.x+(b.w*view.scale-width)/2;
+  const top=b.y*view.scale+view.y+(b.h*view.scale-height)/2;
+  Object.assign(input.style,{left:left+"px",top:top+"px",width:width+"px",height:height+"px",fontSize:Math.max(12,12*view.scale)+"px",lineHeight:Math.max(15,15*view.scale)+"px",textAlign:b.align});
+}
+
+/** @brief Finish a text edit, recording only one undo step.
+ * @param [in] commit Whether to apply the edited value.
+ */
+function finishInlineEdit(commit) {
+  if (!inlineEdit) return;
+  const {input,item,key}=inlineEdit;
+  inlineEdit=null;
+  const before=snapshot(),value=input.value;
+  input.remove();
+  if (commit) {
+    item[key]=value;
+    history(before);
+  }
+  render();persist();
+  // Keep an already visible property field synchronized without replacing controls.
+  const field=$("properties").querySelector('[data-property="'+key+'"]');
+  if (field) { field.value=item[key]??""; }
+}
+
+/** @brief Start direct editing on a node compartment or edge label.
+ * @param [in] id Selected item identifier.
+ * @param [in] key Text field to edit.
+ */
+function startInlineEdit(id,key) {
+  if (!key||mode!=="select") return;
+  finishInlineEdit(true);
+  const p=page(),item=p.nodes.find(n=>n.id===id)||p.edges.find(e=>e.id===id);
+  if (!item) return;
+  const b=textBounds(item,key);
+  const input=document.createElement(b.multiline?"textarea":"input");
+  input.className="inline-editor";
+  input.setAttribute("aria-label",({label:"テキスト",attributes:"属性",operations:"操作",fromLabel:"接続元の多重度",toLabel:"接続先の多重度"})[key]);
+  input.maxLength=key==="attributes"||key==="operations"?4000:key.endsWith("Label")?100:1000;
+  input.value=item[key]??"";
+  if (b.multiline) { input.wrap="off"; }
+  selection=new Set([id]);source=null;render();properties();
+  inlineEdit={input,item,key};
+  $("surface").append(input);positionInlineEditor();
+  input.addEventListener("keydown",e=>{
+    if (e.isComposing||e.keyCode===229) return;
+    if (e.key==="Escape") { e.preventDefault();e.stopPropagation();finishInlineEdit(false);canvas.focus(); }
+    else if (e.key==="Enter"&&(!b.multiline||e.ctrlKey||e.metaKey)) {
+      e.preventDefault();e.stopPropagation();finishInlineEdit(true);canvas.focus();
+    }
+  });
+  input.addEventListener("blur",()=>finishInlineEdit(true));
+  input.focus({preventScroll:true});input.select();
+}
+
+/** @brief Recognize a stationary second tap without relying on replaced SVG nodes.
+ * @param [in] e Pointer release event.
+ * @param [in] tap Original pointer target.
+ */
+function handleTextTap(e,tap) {
+  if (!tap||tap.pointerId!==e.pointerId||Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>6) {
+    lastTap=null;return;
+  }
+  const now=performance.now();
+  if (lastTap&&lastTap.id===tap.id&&lastTap.key===tap.key&&now-lastTap.time<420&&Math.hypot(lastTap.x-tap.x,lastTap.y-tap.y)<18) {
+    lastTap=null;startInlineEdit(tap.id,tap.key);
+  } else {
+    lastTap={...tap,time:now};
+  }
+}
+
 /** @brief Build the property editor for the selected item. */
 function properties() {
   const box=$("properties");box.replaceChildren();
@@ -207,6 +301,7 @@ function properties() {
     label.textContent=title;
     if (options) { for (const [value,name] of Object.entries(options)) { const o=document.createElement("option");o.value=value;o.textContent=name;input.append(o); } }
     input.value=item[key]??"";
+    input.dataset.property=key;
     if (!options) { input.maxLength=key==="attributes"||key==="operations"?4000:key.endsWith("Label")?100:1000; }
     input.addEventListener("change",()=>{edit(()=>{item[key]=input.value;});});
     label.append(input);box.append(label);
@@ -360,12 +455,22 @@ for (const [value,name] of Object.entries(EDGES)) {
 }
 canvas.addEventListener("dragover",e=>e.preventDefault());
 canvas.addEventListener("drop",e=>{e.preventDefault();addNode(e.dataTransfer.getData("application/x-modelium-shape"),point(e));});
+canvas.setAttribute("tabindex","0");
+document.addEventListener("pointerdown",e=>{
+  if (inlineEdit&&e.target!==inlineEdit.input) { finishInlineEdit(true); }
+},true);
 canvas.addEventListener("pointerdown",e=>{
   if (gesture||![0,1].includes(e.button)) return;
+  tapStart=null;
   const id=e.target.closest("[data-id]")?.dataset.id;
   const port=e.target.closest("[data-port]")?.dataset.port,resize=e.target.closest("[data-resize]")?.dataset.resize;
   const n=page().nodes.find(n=>n.id===id);
   const p=point(e);
+  if (mode==="select"&&e.button===0&&!e.shiftKey&&!port&&!resize&&id) {
+    const key=n?nodeTextField(n,p.y-n.y):e.target.closest("[data-text-key]")?.dataset.textKey||"label";
+    if (key) { tapStart={id,key,x:e.clientX,y:e.clientY,pointerId:e.pointerId}; }
+  }
+  if (!tapStart) { lastTap=null; }
   if (mode==="pan"||e.button===1) {
     gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
   } else if (port) {
@@ -387,6 +492,7 @@ canvas.addEventListener("pointerdown",e=>{
   render();properties();
 });
 canvas.addEventListener("pointermove",e=>{
+  if (tapStart&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)>6) { tapStart=null;lastTap=null; }
   if (!gesture) return;
   const p=point(e),g=gesture;
   if (g.type==="pan") {
@@ -402,25 +508,23 @@ canvas.addEventListener("pointermove",e=>{
   render();
 });
 canvas.addEventListener("pointerup",e=>{
-  if (!gesture) return;
+  const tap=tapStart;tapStart=null;
+  if (!gesture) { handleTextTap(e,tap);return; }
   const g=gesture;gesture=null;
   if (g.type==="connect") {
     const target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".node")?.dataset.id;
     source=null;if (target) { connect(g.id,target); }
   } else if (g.before) { history(g.before); }
-  refresh();
+  refresh();handleTextTap(e,tap);
 });
 canvas.addEventListener("pointercancel",()=>{
+  tapStart=null;lastTap=null;
   if (gesture?.before) { doc=JSON.parse(gesture.before); }
   gesture=null;source=null;refresh();
 });
-canvas.addEventListener("dblclick",e=>{
-  const id=e.target.closest("[data-id]")?.dataset.id,n=page().nodes.find(n=>n.id===id);
-  if (!n) return;
-  selection=new Set([id]);setPanelVisible("propertiesPanel",true);render();properties();$("properties").querySelector("input,textarea")?.focus();
-});
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
+  finishInlineEdit(true);
   const r=canvas.getBoundingClientRect();
   if (e.ctrlKey||e.metaKey) { zoom(view.scale*Math.exp(-e.deltaY*.004),e.clientX-r.left,e.clientY-r.top); }
   else { view.x-=e.deltaX;view.y-=e.deltaY;render(); }
@@ -487,6 +591,11 @@ document.addEventListener("keydown",e=>{
   else if (mod&&key==="d") { e.preventDefault();duplicate(); }
   else if (mod&&key==="s") { e.preventDefault();$("save").click(); }
   else if (mod&&key==="a") { e.preventDefault();selection=new Set([...page().nodes,...page().edges].map(n=>n.id));render();properties(); }
+  else if (key==="f2"&&selection.size===1&&mode==="select") {
+    e.preventDefault();
+    const id=[...selection][0],node=page().nodes.find(n=>n.id===id);
+    startInlineEdit(id,node?nodeTextField(node,0):"label");
+  }
   else if (key==="delete") { e.preventDefault();$("delete").click(); }
   else if (key==="escape") { selection.clear();setMode("select");properties(); }
 });

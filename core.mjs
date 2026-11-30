@@ -349,3 +349,34 @@ export function boundary(a,b) {
   }
   return {x:x+dx*t,y:y+dy*t};
 }
+
+/** @brief Return the editable text compartment at a node-local vertical coordinate.
+ * @param [in] node Diagram node.
+ * @param [in] y Node-local vertical coordinate.
+ * @return Editable field, or null for unlabeled UML symbols.
+ */
+export function nodeTextField(node,y) {
+  if (["start","end","fork"].includes(node.type)) return null;
+  if (!["class","interface"].includes(node.type)) return "label";
+  const head=node.type==="interface"?40:26,mid=head+(node.h-head)/2;
+  return y<head?"label":y<mid?"attributes":"operations";
+}
+
+/** @brief Compute the document-space bounds for a node text editor.
+ * @param [in] node Diagram node.
+ * @param [in] key Editable text field.
+ * @return Editor bounds and alignment.
+ */
+export function nodeTextBounds(node,key) {
+  const {x,y,w,h,type}=node;
+  if (["class","interface"].includes(type)) {
+    const head=type==="interface"?40:26,mid=head+(h-head)/2;
+    const top=key==="attributes"?head:key==="operations"?mid:type==="interface"?20:0;
+    const bottom=key==="attributes"?mid:key==="operations"?h:head;
+    return {x:x+4,y:y+top+2,w:w-8,h:Math.max(20,bottom-top-4),multiline:key!=="label",align:key==="label"?"center":"left"};
+  }
+  if (type==="note") return {x:x+5,y:y+3,w:w-10,h:h-6,multiline:true,align:"left"};
+  const center=type==="actor"?h-8:type==="package"||type==="component"?h/2+4:h/2;
+  const inset=type==="decision"?w*.23:type==="io"?Math.min(20,w/4):5;
+  return {x:x+inset,y:y+center-11,w:w-inset*2,h:24,multiline:false,align:"center"};
+}

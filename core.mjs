@@ -307,9 +307,18 @@ function normalizeLegacyDocument(data) {
     });
     const nodeIds=new Set(ids);
     const edges=p.edges.map(e=>{
-      if (!e || typeof e.id!=="string" || !e.id || ids.has(e.id) || !nodeIds.has(e.from) || !nodeIds.has(e.to) || e.from===e.to || !Object.hasOwn(EDGES,e.type)) throw new Error("接続線の形式が不正です。");
+      if (!e || typeof e.id!=="string" || !e.id || ids.has(e.id) || (e.from!==null&&!nodeIds.has(e.from)) || (e.to!==null&&!nodeIds.has(e.to)) || !Object.hasOwn(EDGES,e.type)) throw new Error("接続線の形式が不正です。");
       ids.add(e.id);
-      return {id:e.id,from:e.from,to:e.to,type:e.type,label:string(e.label,1000),fromLabel:string(e.fromLabel,100),toLabel:string(e.toLabel,100)};
+      const result={id:e.id,from:e.from,to:e.to,type:e.type,label:string(e.label,1000),fromLabel:string(e.fromLabel,100),toLabel:string(e.toLabel,100)};
+      if (e.from===null) { result.start=copyPoint(e.start); }
+      if (e.to===null) { result.end=copyPoint(e.end); }
+      if (e.route!==undefined&&!(["straight","orthogonal"].includes(e.route))) throw Error("接続線の経路設定が不正です。");
+      if (e.route!==undefined) { result.route=e.route; }
+      if (e.points!==undefined) {
+        if (!Array.isArray(e.points)||e.points.length>200) throw Error("接続線の中継点が不正です。");
+        result.points=e.points.map(copyPoint);
+      }
+      return result;
     });
     return {name:string(p.name,100)||"図面",nodes,edges};
   });
@@ -401,4 +410,67 @@ export function nodeTextBounds(node,key) {
   const center=type==="actor"?h-8:type==="package"||type==="component"?h/2+4:h/2;
   const inset=type==="decision"?w*.23:type==="io"?Math.min(20,w/4):5;
   return {x:x+inset,y:y+center-11,w:w-inset*2,h:24,multiline:false,align:"center"};
+}
+
+/** @brief Validate a document-space coordinate.
+ * @param [in] p Candidate coordinate.
+ * @return True for a finite bounded point.
+ */
+function validPoint(p) {
+  return !!p&&[p.x,p.y].every(v=>Number.isFinite(v)&&Math.abs(v)<=1000000);
+}
+
+/** @brief Copy a validated coordinate.
+ * @param [in] p Coordinate.
+ * @return Point without extra properties.
+ */
+function copyPoint(p) {
+  if (!validPoint(p)) throw Error("接続線の座標が不正です。");
+  return {x:p.x,y:p.y};
+}
+
+/** @brief Compute a routed edge with optional fixed bends and free endpoints.
+ * @param [in] e Edge.
+ * @param [in] nodes Node lookup.
+ * @return Ordered path points.
+ */
+export function edgePath(e,nodes) {
+  const a=nodes.get(e.from),b=nodes.get(e.to);
+  const center=n=>({x:n.x+n.w/2,y:n.y+n.h/2});
+  const ac=a?center(a):e.start,bc=b?center(b):e.end;
+  let bends=e.points??[];
+  if (a&&b&&a===b&&!bends.length) {
+    bends=[{x:a.x+a.w+40,y:ac.y},{x:a.x+a.w+40,y:a.y-40},{x:ac.x,y:a.y-40}];
+  } else if (!bends.length&&e.route==="orthogonal"&&ac.x!==bc.x&&ac.y!==bc.y) {
+    if (Math.abs(bc.x-ac.x)>Math.abs(bc.y-ac.y)) {
+      const x=(ac.x+bc.x)/2;
+      bends=[{x,y:ac.y},{x,y:bc.y}];
+    } else {
+      const y=(ac.y+bc.y)/2;
+      bends=[{x:ac.x,y},{x:bc.x,y}];
+    }
+  }
+  const target=p=>({x:p.x,y:p.y,w:0,h:0});
+  const first=a?boundary(a,target(bends[0]??bc)):ac;
+  const last=b?boundary(b,target(bends[bends.length-1]??ac)):bc;
+  return [first,...bends,last];
+}
+
+/** @brief Locate a label along a polyline by distance.
+ * @param [in] points Path points.
+ * @param [in] ratio Fraction of total length.
+ * @return Interpolated position.
+ */
+export function pointOnPath(points,ratio) {
+  const lengths=points.slice(1).map((p,i)=>Math.hypot(p.x-points[i].x,p.y-points[i].y));
+  const total=lengths.reduce((sum,n)=>sum+n,0);
+  let distance=Math.max(0,Math.min(1,ratio))*total;
+  for (let i=0;i<lengths.length;i++) {
+    if (lengths[i]&&distance<=lengths[i]) {
+      const t=distance/lengths[i];
+      return {x:points[i].x+(points[i+1].x-points[i].x)*t,y:points[i].y+(points[i+1].y-points[i].y)*t};
+    }
+    distance-=lengths[i];
+  }
+  return {...points[points.length-1]};
 }

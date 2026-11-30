@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds, edgePath, pointOnPath} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";
@@ -16,6 +16,7 @@ let mode = "select", source = null, gesture = null;
 let view = {x:0,y:0,scale:1};
 let snap = true;
 let inlineEdit = null, lastTap = null, tapStart = null;
+let draft = null, draftCursor = null;
 
 /** @brief Create a safe SVG element.
  * @param [in] tag Element name.
@@ -60,7 +61,7 @@ function persist() {
   $("undo").disabled=!undo.length;
   $("redo").disabled=!redo.length;
   $("delete").disabled=!selection.size;
-  $("duplicate").disabled=!doc.nodes.some(n=>selection.has(n.id));
+  $("duplicate").disabled=!doc.nodes.some(n=>selection.has(n.id))&&!doc.edges.some(e=>selection.has(e.id)&&e.from===null&&e.to===null);
 }
 /** @brief Apply a document edit and refresh the editor.
  * @param [in] change Mutation callback.
@@ -79,7 +80,7 @@ function restore(from,to) {
   if (!from.length) return;
   to.push(snapshot());
   doc=JSON.parse(from.pop());
-  selection.clear();source=null;
+  selection.clear();cancelDraft();
   refresh();
 }
 /** @brief Create reusable SVG definitions. */
@@ -151,27 +152,91 @@ function graphic(n) {
  * @return SVG group.
  */
 function edgeGraphic(e,nodes,interactive) {
-  const a=boundary(nodes.get(e.from),nodes.get(e.to)),b=boundary(nodes.get(e.to),nodes.get(e.from));
+  const points=edgePath(e,nodes);
   const g=svg("g",interactive?{"data-id":e.id,class:"edge"}:{});
-  const coords={x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+  const coords={points:points.map(p=>p.x+","+p.y).join(" ")};
   const selected=interactive&&selection.has(e.id);
   const stroke={...coords,stroke:selected?"#f97316":"#333","stroke-width":selected?2.5:1.5,fill:"none"};
   if (["dependency","realization"].includes(e.type)) { stroke["stroke-dasharray"]="6 4"; }
   if (["directed","dependency","flow"].includes(e.type)) { stroke["marker-end"]="url(#arrow)"; }
   if (["generalization","realization"].includes(e.type)) { stroke["marker-end"]="url(#triangle)"; }
   if (e.type==="aggregation"||e.type==="composition") { stroke["marker-start"]="url(#"+(e.type==="aggregation"?"diamond":"filled")+")"; }
-  if (interactive) { g.append(svg("line",{...coords,stroke:"transparent","stroke-width":16})); }
-  g.append(svg("line",stroke));
+  if (interactive) { g.append(svg("polyline",{...coords,fill:"none",stroke:"transparent","stroke-width":16})); }
+  g.append(svg("polyline",{...stroke,"stroke-linejoin":"round","stroke-linecap":"round"}));
   for (const [key,t,ratio] of [["fromLabel",e.fromLabel,.12],["label",e.label,.5],["toLabel",e.toLabel,.88]]) {
-    if (t) { g.append(svg("text",{...(interactive?{"data-text-key":key}:{}),x:a.x+(b.x-a.x)*ratio,y:a.y+(b.y-a.y)*ratio-8,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t)); }
+    const pos=pointOnPath(points,ratio);
+    if (t) { g.append(svg("text",{...(interactive?{"data-text-key":key}:{}),x:pos.x,y:pos.y-8,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t)); }
   }
   return g;
 }
+/** @brief Show draggable endpoints, bends and segment insertion handles.
+ * @param [in] e Edge.
+ * @param [in] nodes Node lookup.
+ */
+function renderEdgeHandles(e,nodes) {
+  const path=edgePath(e,nodes),r=5/view.scale,g=$("overlay");
+  for (let i=0;i<path.length;i++) {
+    const p=path[i],endpoint=i===0||i===path.length-1;
+    g.append(svg("rect",{x:p.x-r,y:p.y-r,width:r*2,height:r*2,rx:endpoint?0:r*.4,fill:"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"edge-handle","data-edge-handle":e.id,"data-index":i,"data-kind":endpoint?"endpoint":"bend"}));
+  }
+  for (let i=0;i<path.length-1;i++) {
+    const a=path[i],b=path[i+1];
+    if (Math.hypot(b.x-a.x,b.y-a.y)*view.scale<24) continue;
+    g.append(svg("circle",{cx:(a.x+b.x)/2,cy:(a.y+b.y)/2,r:r*.75,fill:"#f97316",stroke:"white","stroke-width":1/view.scale,class:"edge-handle","data-edge-handle":e.id,"data-index":i,"data-kind":"insert"}));
+  }
+}
+
+/** @brief Snap a free point to the editing grid.
+ * @param [in] p Document point.
+ * @return Snapped point.
+ */
+function snapPoint(p) { return {x:grid(p.x),y:grid(p.y)}; }
+
+/** @brief Find a diagram node beneath a pointer, ignoring editing handles.
+ * @param [in] event Pointer event.
+ * @return Node identifier or null.
+ */
+function nodeUnderPointer(event) {
+  return document.elementsFromPoint(event.clientX,event.clientY).map(el=>el.closest?.(".node")?.dataset.id).find(Boolean)??null;
+}
+
+/** @brief Clear the current unfinished connection. */
+function cancelDraft() { draft=null;draftCursor=null;source=null; }
+
+/** @brief Complete a pending connection at a node or free point.
+ * @param [in] to Destination node identifier or null.
+ * @param [in] end Free endpoint.
+ */
+function finishDraft(to,end) {
+  if (!draft) return;
+  const next=draft;
+  cancelDraft();
+  connect(next.from,to,next.start,end,next.points,next.route);
+}
+
+/** @brief Insert or move an edge handle as one undoable gesture.
+ * @param [in] handle SVG handle.
+ * @param [in] event Pointer event.
+ */
+function beginEdgeHandle(handle,event) {
+  const e=doc.edges.find(item=>item.id===handle.dataset.edgeHandle);
+  const path=edgePath(e,new Map(doc.nodes.map(n=>[n.id,n])));
+  const kind=handle.dataset.kind,index=Number(handle.dataset.index);
+  if (kind==="bend"&&event.altKey) {
+    edit(()=>{e.points=path.slice(1,-1);e.points.splice(index-1,1);e.route="straight";});
+    return;
+  }
+  if (kind==="insert"&&path.length>=202) return;
+  gesture={type:"edgeHandle",id:e.id,kind,index,start:point(event),path,before:snapshot(),moved:false};
+  canvas.setPointerCapture(event.pointerId);
+}
+
 /** @brief Render the document, view and selection handles. */
 function render() {
   $("world").setAttribute("transform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("dots").setAttribute("patternTransform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("zoom").textContent=Math.round(view.scale*100)+"%";
+  $("finishLine").hidden=!draft||mode!=="connect";
   const p=doc,map=new Map(p.nodes.map(n=>[n.id,n]));
   $("edges").replaceChildren(...p.edges.map(e=>edgeGraphic(e,map,true)));
   $("nodes").replaceChildren();
@@ -189,6 +254,15 @@ function render() {
       $("overlay").append(overlay);
     }
   }
+  if (selection.size===1&&mode==="select") {
+    const e=p.edges.find(e=>selection.has(e.id));
+    if (e) { renderEdgeHandles(e,map); }
+  }
+  if (draft&&draftCursor) {
+    const preview={...draft,to:null,end:draftCursor,route:draft.points.length?"straight":draft.route};
+    const points=edgePath(preview,map);
+    $("overlay").append(svg("polyline",{points:points.map(p=>p.x+","+p.y).join(" "),fill:"none",stroke:"#f97316","stroke-width":2/view.scale,"stroke-dasharray":"5 4","pointer-events":"none"}));
+  }
   if (gesture?.type==="connect") {
     const n=map.get(gesture.id),q=gesture.current;
     if (n&&q) {
@@ -197,7 +271,7 @@ function render() {
     }
   }
   $("delete").disabled=!selection.size;
-  $("duplicate").disabled=!p.nodes.some(n=>selection.has(n.id));
+  $("duplicate").disabled=!p.nodes.some(n=>selection.has(n.id))&&!p.edges.some(e=>selection.has(e.id)&&e.from===null&&e.to===null);
   positionInlineEditor();
 }
 
@@ -208,11 +282,10 @@ function render() {
  */
 function textBounds(item,key) {
   if (Object.hasOwn(item,"from")) {
-    const p=doc,a=p.nodes.find(n=>n.id===item.from),b=p.nodes.find(n=>n.id===item.to);
-    const start=boundary(a,b),end=boundary(b,a);
+    const points=edgePath(item,new Map(doc.nodes.map(n=>[n.id,n])));
     const ratio=key==="fromLabel"?.12:key==="toLabel"?.88:.5;
-    const width=key==="label"?Math.max(110,Math.min(260,Math.hypot(end.x-start.x,end.y-start.y))):90;
-    return {x:start.x+(end.x-start.x)*ratio-width/2,y:start.y+(end.y-start.y)*ratio-24,w:width,h:24,multiline:false,align:"center"};
+    const pos=pointOnPath(points,ratio),width=key==="label"?180:90;
+    return {x:pos.x-width/2,y:pos.y-24,w:width,h:24,multiline:false,align:"center"};
   }
   return nodeTextBounds(item,key);
 }
@@ -313,7 +386,9 @@ function properties() {
     field("label","名前 / テキスト",n.type==="note"?"textarea":"input");
     if (["class","interface"].includes(n.type)) { field("attributes","属性","textarea");field("operations","操作","textarea"); }
   } else {
-    field("type","接続線","select",EDGES);field("label","ラベル");field("fromLabel","接続元の多重度");field("toLabel","接続先の多重度");
+    field("type","接続線","select",EDGES);
+    const route=document.createElement("button");route.textContent="経路をリセット";route.type="button";route.onclick=()=>edit(()=>{e.points=[];e.route=$("edgeRoute").value;});box.append(route);
+    field("label","ラベル");field("fromLabel","接続元の多重度");field("toLabel","接続先の多重度");
   }
 }
 /** @brief Refresh all UI after a document change. */
@@ -345,23 +420,32 @@ function addNode(type,pos) {
   });
   if (matchMedia("(max-width:760px)").matches) { setPanelVisible("palettePanel",false); }
 }
-/** @brief Connect two distinct nodes.
- * @param [in] from Source identifier.
- * @param [in] to Target identifier.
+/** @brief Create a connected or free line.
+ * @param [in] from Source node identifier or null.
+ * @param [in] to Target node identifier or null.
+ * @param [in] start Free start point.
+ * @param [in] end Free end point.
+ * @param [in] points Intermediate bends.
+ * @param [in] route Automatic routing mode.
  */
-function connect(from,to) {
-  if (from===to||!doc.nodes.some(n=>n.id===from)||!doc.nodes.some(n=>n.id===to)) return;
+function connect(from,to,start=null,end=null,points=[],route=$("edgeRoute").value) {
+  if ((from!==null&&!doc.nodes.some(n=>n.id===from))||(to!==null&&!doc.nodes.some(n=>n.id===to))) return;
+  if (from===null&&!start||to===null&&!end) return;
+  if (from===null&&to===null&&!points.length&&start.x===end.x&&start.y===end.y) return;
   if (doc.edges.length>=6000) { alert("接続線数の上限です。");return; }
   const id=crypto.randomUUID();
-  edit(()=>{doc.edges.push({id,from,to,type:$("edgeType").value,label:"",fromLabel:"",toLabel:""});selection=new Set([id]);source=null;});
+  const edge={id,from,to,type:$("edgeType").value,label:"",fromLabel:"",toLabel:"",route:points.length?"straight":route,points:points.map(p=>({...p}))};
+  if (from===null) { edge.start={...start}; }
+  if (to===null) { edge.end={...end}; }
+  edit(()=>{doc.edges.push(edge);selection=new Set([id]);cancelDraft();});
 }
 /** @brief Switch editor interaction mode.
  * @param [in] next Mode.
  */
 function setMode(next) {
-  mode=next;source=null;
+  mode=next;cancelDraft();
   for (const key of ["select","connect","pan"]) { $(key).setAttribute("aria-pressed",String(key===next)); }
-  $("hint").textContent=next==="connect"?"接続元と接続先を順に選択":next==="pan"?"ドラッグでキャンバスを移動":"";
+  $("hint").textContent=next==="connect"?"始点 → 空白で中継点 → 図形で確定／Enterで自由端を確定・Escで中止":next==="pan"?"ドラッグでキャンバスを移動":"";
   render();
 }
 /** @brief Zoom about a viewport coordinate.
@@ -376,12 +460,13 @@ function zoom(scale,x=canvas.clientWidth/2,y=canvas.clientHeight/2) {
 /** @brief Duplicate selected nodes and their internal edges. */
 function duplicate() {
   const p=doc,selected=p.nodes.filter(n=>selection.has(n.id)),map=new Map(selected.map(n=>[n.id,crypto.randomUUID()]));
-  const links=p.edges.filter(e=>map.has(e.from)&&map.has(e.to));
+  const links=p.edges.filter(e=>(map.has(e.from)&&map.has(e.to))||(selection.has(e.id)&&e.from===null&&e.to===null));
   if (p.nodes.length+selected.length>3000||p.edges.length+links.length>6000) { alert("図形または接続線数の上限です。");return; }
   edit(()=>{
     p.nodes.push(...selected.map(n=>({...n,id:map.get(n.id),x:n.x+GRID_SIZE,y:n.y+GRID_SIZE})));
-    p.edges.push(...links.map(e=>({...e,id:crypto.randomUUID(),from:map.get(e.from),to:map.get(e.to)})));
-    selection=new Set(map.values());
+    const offset=q=>({x:q.x+GRID_SIZE,y:q.y+GRID_SIZE});
+    p.edges.push(...links.map(e=>({...e,id:crypto.randomUUID(),from:map.get(e.from)??null,to:map.get(e.to)??null,points:(e.points??[]).map(offset),...(e.start?{start:offset(e.start)}:{}),...(e.end?{end:offset(e.end)}:{})})));
+    selection=new Set([...map.values(),...p.edges.slice(p.edges.length-links.length).filter(e=>links.length&&e.from===null&&e.to===null).map(e=>e.id)]);
   });
 }
 /** @brief Download an application-generated file.
@@ -396,9 +481,13 @@ function download(name,type,content) {
 /** @brief Export the active page as SVG without editor overlays. */
 function exportSvg() {
   const p=doc;
-  if (!p.nodes.length) { alert("出力する図形がありません。");return; }
-  const x=Math.min(...p.nodes.map(n=>n.x))-50,y=Math.min(...p.nodes.map(n=>n.y))-50;
-  const w=Math.max(...p.nodes.map(n=>n.x+n.w))-x+50,h=Math.max(...p.nodes.map(n=>n.y+n.h))-y+50;
+  if (!p.nodes.length&&!p.edges.length) { alert("出力する図形がありません。");return; }
+  const nodes=new Map(p.nodes.map(n=>[n.id,n]));
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  const include=q=>{left=Math.min(left,q.x);top=Math.min(top,q.y);right=Math.max(right,q.x);bottom=Math.max(bottom,q.y);};
+  for (const n of p.nodes) { include(n);include({x:n.x+n.w,y:n.y+n.h}); }
+  for (const e of p.edges) { for (const q of edgePath(e,nodes)) { include(q); } }
+  const x=left-50,y=top-50,w=right-left+100,h=bottom-top+100;
   const out=svg("svg",{viewBox:[x,y,w,h].join(" "),width:w,height:h});
   const defs=$("defs").cloneNode(true);defs.removeAttribute("id");defs.querySelector("#dots").remove();
   out.append(defs,svg("rect",{x,y,width:w,height:h,fill:"white"}));
@@ -412,6 +501,7 @@ function exportSvg() {
 function renderPalette() {
   const selected=PALETTE_GROUPS.flatMap(group=>group.items).find(item=>item.id===$("paletteType").value);
   const types=selected?selected.shapes:Object.keys(SHAPES);
+  if (selected?.id==="flowchart"||selected?.id==="activity"||selected?.id==="state") { $("edgeType").value="flow";$("edgeRoute").value="orthogonal"; }
   $("palette").replaceChildren();
   $("paletteNotice").textContent=selected?.partial?"専用図形・操作は順次対応予定。":"";
   for (const type of types) {
@@ -455,6 +545,10 @@ document.addEventListener("pointerdown",e=>{
 canvas.addEventListener("pointerdown",e=>{
   if (gesture||![0,1].includes(e.button)) return;
   tapStart=null;
+  const handle=e.target.closest("[data-edge-handle]");
+  if (handle&&mode==="select"&&e.button===0) {
+    lastTap=null;beginEdgeHandle(handle,e);return;
+  }
   const id=e.target.closest("[data-id]")?.dataset.id;
   const port=e.target.closest("[data-port]")?.dataset.port,resize=e.target.closest("[data-resize]")?.dataset.resize;
   const n=doc.nodes.find(n=>n.id===id);
@@ -469,8 +563,15 @@ canvas.addEventListener("pointerdown",e=>{
   } else if (port) {
     gesture={type:"connect",id:port,current:p};source=port;
   } else if (mode==="connect") {
-    if (n) { if (source&&source!==id) { connect(source,id); } else { source=id;render(); } }
-    else { source=null;render(); }
+    if (!draft) {
+      draft={from:n?id:null,start:n?null:snapPoint(p),points:[],route:$("edgeRoute").value};
+      source=n?id:null;draftCursor=snapPoint(p);render();
+    } else if (n) {
+      finishDraft(id,null);
+    } else {
+      if (draft.points.length<200) { draft.points.push(snapPoint(p)); }
+      draftCursor=snapPoint(p);render();
+    }
     return;
   } else if (resize) {
     const item=doc.nodes.find(n=>n.id===resize);
@@ -486,11 +587,24 @@ canvas.addEventListener("pointerdown",e=>{
 });
 canvas.addEventListener("pointermove",e=>{
   if (tapStart&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)>6) { tapStart=null;lastTap=null; }
-  if (!gesture) return;
+  if (!gesture) {
+    if (draft&&mode==="connect") { draftCursor=snapPoint(point(e));render(); }
+    return;
+  }
   const p=point(e),g=gesture;
   if (g.type==="pan") {
     view.x=g.vx+e.clientX-g.x;view.y=g.vy+e.clientY-g.y;
   } else if (g.type==="connect") { g.current=p; }
+  else if (g.type==="edgeHandle") {
+    if (!g.moved&&Math.hypot(p.x-g.start.x,p.y-g.start.y)*view.scale<3) return;
+    g.moved=true;
+    const edge=doc.edges.find(item=>item.id===g.id),q=snapPoint(p);
+    edge.points=g.path.slice(1,-1).map(p=>({...p}));edge.route="straight";
+    if (g.kind==="insert") { edge.points.splice(g.index,0,q); }
+    else if (g.kind==="bend") { edge.points[g.index-1]=q; }
+    else if (g.index===0) { edge.from=null;edge.start=q; }
+    else { edge.to=null;edge.end=q; }
+  }
   else if (g.type==="resize") {
     const n=doc.nodes.find(n=>n.id===g.id),minH=["class","interface"].includes(n.type)?80:20;
     n.w=Math.max(20,grid(g.w+p.x-g.start.x));n.h=Math.max(minH,grid(g.h+p.y-g.start.y));
@@ -505,15 +619,30 @@ canvas.addEventListener("pointerup",e=>{
   if (!gesture) { handleTextTap(e,tap);return; }
   const g=gesture;gesture=null;
   if (g.type==="connect") {
-    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".node")?.dataset.id;
-    source=null;if (target) { connect(g.id,target); }
+    const target=nodeUnderPointer(e);
+    source=null;
+    if (target) { connect(g.id,target); }
+    else { connect(g.id,null,null,snapPoint(point(e))); }
+  } else if (g.type==="edgeHandle"&&g.moved) {
+    const edge=doc.edges.find(item=>item.id===g.id);
+    if (g.kind==="endpoint") {
+      const target=nodeUnderPointer(e),q=snapPoint(point(e));
+      if (g.index===0) {
+        edge.from=target;
+        if (target) { delete edge.start; } else { edge.start=q; }
+      } else {
+        edge.to=target;
+        if (target) { delete edge.end; } else { edge.end=q; }
+      }
+    }
+    history(g.before);
   } else if (g.before) { history(g.before); }
   refresh();handleTextTap(e,tap);
 });
 canvas.addEventListener("pointercancel",()=>{
   tapStart=null;lastTap=null;
   if (gesture?.before) { doc=JSON.parse(gesture.before); }
-  gesture=null;source=null;refresh();
+  gesture=null;cancelDraft();refresh();
 });
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
@@ -522,6 +651,7 @@ canvas.addEventListener("wheel",e=>{
   if (e.ctrlKey||e.metaKey) { zoom(view.scale*Math.exp(-e.deltaY*.004),e.clientX-r.left,e.clientY-r.top); }
   else { view.x-=e.deltaX;view.y-=e.deltaY;render(); }
 },{passive:false});
+$("finishLine").onclick=()=>{ if (draft) { const end=draft.points.pop()??draftCursor;if (end) { finishDraft(null,end); } } };
 for (const key of ["select","connect","pan"]) { $(key).onclick=()=>setMode(key); }
 $("snap").onclick=()=>{snap=!snap;$("snap").setAttribute("aria-pressed",String(snap));};
 $("undo").onclick=()=>restore(undo,redo);
@@ -578,7 +708,7 @@ function readDrawing(data,local=false) {
 
 $("new").onclick=()=>{
   if (!confirm("新しいドキュメントを作成しますか？ 必要な場合は先にJSONを保存してください。")) return;
-  edit(()=>{doc=createDocument();selection.clear();source=null;view={x:0,y:0,scale:1};});
+  edit(()=>{doc=createDocument();selection.clear();cancelDraft();view={x:0,y:0,scale:1};});
 };
 $("save").onclick=()=>download("modelium.json","application/json",JSON.stringify(doc,null,2));
 $("export").onclick=exportSvg;
@@ -591,7 +721,7 @@ $("file").onchange=async e=>{
     const next=readDrawing(JSON.parse(await file.text()));
     if (!next) return;
     if (!confirm("現在のドキュメントを読み込んだファイルに置き換えますか？")) return;
-    edit(()=>{doc=next;selection.clear();source=null;view={x:0,y:0,scale:1};});
+    edit(()=>{doc=next;selection.clear();cancelDraft();view={x:0,y:0,scale:1};});
   } catch (error) { alert("読み込み失敗: "+error.message); }
 };
 document.addEventListener("keydown",e=>{
@@ -602,6 +732,11 @@ document.addEventListener("keydown",e=>{
   else if (mod&&key==="d") { e.preventDefault();duplicate(); }
   else if (mod&&key==="s") { e.preventDefault();$("save").click(); }
   else if (mod&&key==="a") { e.preventDefault();selection=new Set([...doc.nodes,...doc.edges].map(n=>n.id));render();properties(); }
+  else if (key==="enter"&&mode==="connect"&&draft) {
+    e.preventDefault();
+    const end=draft.points.pop()??draftCursor;
+    if (end) { finishDraft(null,end); }
+  }
   else if (key==="f2"&&selection.size===1&&mode==="select") {
     e.preventDefault();
     const id=[...selection][0],node=doc.nodes.find(n=>n.id===id);

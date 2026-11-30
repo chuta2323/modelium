@@ -1,7 +1,7 @@
 /** @file core.test.mjs @brief Regression tests for schema and geometry. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,importLegacyDrawing,deleteItems,boundary,nodeTextField,nodeTextBounds} from "../core.mjs";
+import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,importLegacyDrawing,deleteItems,boundary,nodeTextField,nodeTextBounds,edgePath,pointOnPath} from "../core.mjs";
 
 const fixture=()=>({version:2,nodes:[{id:"a",type:"class",x:0,y:0,w:100,h:100},{id:"b",type:"usecase",x:200,y:0,w:100,h:100}],edges:[{id:"e",from:"a",to:"b",type:"association"}]});
 test("empty document round trips",()=>assert.deepEqual(normalizeDocument(createDocument()),createDocument()));
@@ -23,3 +23,8 @@ test("interface header and note bounds",()=>{const n={type:"interface",x:0,y:0,w
 
 test("legacy import selects one drawing and preserves source",()=>{const source={version:1,pages:[{name:"First",nodes:[],edges:[]},{name:"Second",...fixture()}],active:1};const original=JSON.stringify(source);assert.equal(importLegacyDrawing(source,0).nodes.length,0);assert.equal(importLegacyDrawing(source,1).nodes.length,2);assert.equal(importLegacyDrawing(source,1).version,2);assert.equal(JSON.stringify(source),original);assert.throws(()=>importLegacyDrawing(source,2));});
 test("single drawing format contains no page state",()=>{assert.deepEqual(createDocument(),{version:2,nodes:[],edges:[]});assert.throws(()=>normalizeDocument({version:1,pages:[]}));});
+
+test("free endpoints and waypoints round trip",()=>{const d=createDocument();d.edges=[{id:"e",type:"flow",from:null,to:null,start:{x:0,y:0},end:{x:100,y:100},points:[{x:100,y:0}],route:"straight"}];const e=normalizeDocument(d).edges[0];assert.deepEqual(edgePath(e,new Map()),[{x:0,y:0},{x:100,y:0},{x:100,y:100}]);assert.throws(()=>normalizeDocument({...d,edges:[{...d.edges[0],start:{x:Infinity,y:0}}]}));});
+test("automatic orthogonal path and length-based label",()=>{const a={id:"a",type:"process",x:0,y:0,w:100,h:60},b={id:"b",type:"process",x:200,y:100,w:100,h:60};const path=edgePath({from:"a",to:"b",route:"orthogonal"},new Map([[a.id,a],[b.id,b]]));assert.deepEqual(path,[{x:100,y:30},{x:150,y:30},{x:150,y:130},{x:200,y:130}]);assert.deepEqual(pointOnPath(path,.5),{x:150,y:80});});
+test("self connection leaves and returns to different sides",()=>{const a={id:"a",type:"state",x:0,y:0,w:100,h:60};const path=edgePath({from:"a",to:"a"},new Map([[a.id,a]]));assert.deepEqual(path[0],{x:100,y:30});assert.deepEqual(path.at(-1),{x:50,y:0});assert.ok(path.length>2);});
+test("deleting nodes preserves unrelated free line",()=>{const d=fixture();d.edges.push({id:"free",type:"flow",from:null,to:null,start:{x:0,y:0},end:{x:50,y:50}});deleteItems(d,["a"]);assert.deepEqual(d.edges.map(e=>e.id),["free"]);});

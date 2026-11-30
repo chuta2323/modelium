@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds, edgePath, pointOnPath, nodePorts, nearestPort, getPort, edgeLabelPosition, rasterSize} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";
@@ -17,6 +17,7 @@ let source = null, gesture = null;
 let view = {x:0,y:0,scale:1};
 let inlineEdit = null, lastTap = null, tapStart = null;
 let targetPort = null, hoverNode = null;
+const nodeElements=new Map(), edgeElements=new Map(), labelElements=new Map(), routeCache=new Map();
 
 /** @brief Create a safe SVG element.
  * @param [in] tag Element name.
@@ -165,10 +166,10 @@ function graphic(n) {
  * @param [in] e Edge.
  * @param [in] nodes Node lookup map.
  * @param [in] interactive Include selection and hit area.
+ * @param [in] points Optional precomputed route.
  * @return SVG group.
  */
-function edgeGraphic(e,nodes,interactive) {
-  const points=edgePath(e,nodes);
+function edgeGraphic(e,nodes,interactive,points=edgePath(e,nodes)) {
   const g=svg("g",interactive?{"data-id":e.id,class:"edge"}:{});
   const coords={points:points.map(p=>p.x+","+p.y).join(" ")};
   const selected=interactive&&selection.has(e.id);
@@ -186,11 +187,11 @@ function edgeGraphic(e,nodes,interactive) {
  * @param [in] e Edge.
  * @param [in] nodes Node lookup.
  * @param [in] interactive Include editing targets.
+ * @param [in] points Optional precomputed route.
  * @return SVG group.
  */
-function edgeLabels(e,nodes,interactive) {
+function edgeLabels(e,nodes,interactive,points=edgePath(e,nodes)) {
   const g=svg("g",interactive?{"data-id":e.id,class:"edge"}:{});
-  const points=edgePath(e,nodes);
   for (const key of ["fromLabel","label","toLabel"]) {
     const t=e[key];
     if (!t) continue;
@@ -202,9 +203,10 @@ function edgeLabels(e,nodes,interactive) {
 /** @brief Show draggable endpoints, bends and segment insertion handles.
  * @param [in] e Edge.
  * @param [in] nodes Node lookup.
+ * @param [in] path Optional precomputed route.
  */
-function renderEdgeHandles(e,nodes) {
-  const path=edgePath(e,nodes),r=5/view.scale,g=$("overlay");
+function renderEdgeHandles(e,nodes,path=edgePath(e,nodes)) {
+  const r=5/view.scale,g=$("overlay");
   for (let i=0;i<path.length;i++) {
     const p=path[i],endpoint=i===0||i===path.length-1;
     g.append(svg("rect",{x:p.x-r,y:p.y-r,width:r*2,height:r*2,rx:endpoint?0:r*.4,fill:"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"edge-handle","data-edge-handle":e.id,"data-index":i,"data-kind":endpoint?"endpoint":"bend"}));
@@ -235,7 +237,9 @@ function portUnderPointer(event,allowInterior=true,radius=12) {
     if (handle) return {id:handle.dataset.port,port:handle.dataset.anchor};
   }
   let best=null,distance=radius/view.scale;
-  for (const n of doc.nodes) {
+  for (let i=doc.nodes.length-1;i>=0;i--) {
+    const n=doc.nodes[i];
+    if (p.x<n.x-distance||p.x>n.x+n.w+distance||p.y<n.y-distance||p.y>n.y+n.h+distance) continue;
     const candidate=nearestPort(n,p),d=Math.hypot(candidate.x-p.x,candidate.y-p.y);
     if (d<distance) { best={id:n.id,port:candidate.id};distance=d; }
   }
@@ -270,10 +274,9 @@ function renderPorts() {
   const layer=$("connectionPorts");
   layer.replaceChildren();
   if (gesture?.type==="pan"||gesture?.type==="move"||gesture?.type==="resize") return;
-  const showAll=gesture?.type==="connect"||(gesture?.type==="edgeHandle"&&gesture.kind==="endpoint");
   for (const n of doc.nodes) {
     const selected=selection.size===1&&selection.has(n.id);
-    if (!showAll&&!selected&&hoverNode!==n.id) continue;
+    if (!selected&&hoverNode!==n.id&&source!==n.id&&targetPort?.id!==n.id) continue;
     for (const anchor of nodePorts(n)) {
       const active=targetPort?.id===n.id&&targetPort.port===anchor.id;
       layer.append(svg("circle",{cx:anchor.x,cy:anchor.y,r:(active?5.5:4)/view.scale,fill:active?"#f97316":"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"port","data-port":n.id,"data-anchor":anchor.id}));
@@ -302,19 +305,78 @@ function clearHoverPorts() {
   renderPorts();
 }
 
-/** @brief Render the document, view and selection handles. */
-function render() {
+/** @brief Update one SVG layer while retaining unchanged elements and order.
+ * @param [in] layer SVG group.
+ * @param [in,out] cache Element records by item ID.
+ * @param [in] items Ordered items.
+ * @param [in] signature Content signature function.
+ * @param [in] create Element factory.
+ */
+function syncLayer(layer,cache,items,signature,create) {
+  const keep=new Set();
+  for (let i=0;i<items.length;i++) {
+    const item=items[i],key=signature(item);
+    keep.add(item.id);
+    let entry=cache.get(item.id);
+    if (!entry||entry.key!==key) {
+      const element=create(item);
+      if (entry) { entry.element.replaceWith(element); }
+      entry={key,element};cache.set(item.id,entry);
+    }
+    const current=layer.children[i];
+    if (current!==entry.element) { layer.insertBefore(entry.element,current??null); }
+  }
+  for (const [id,entry] of cache) {
+    if (!keep.has(id)) { entry.element.remove();cache.delete(id); }
+  }
+}
+
+/** @brief Identify route-relevant geometry independently of text and selection.
+ * @param [in] edge Connector.
+ * @param [in] nodes Node lookup.
+ * @return Geometry signature.
+ */
+function routeKey(edge,nodes) {
+  const geometry=id=>{
+    const n=nodes.get(id);
+    return n?[n.id,n.type,n.x,n.y,n.w,n.h]:null;
+  };
+  return JSON.stringify([geometry(edge.from),geometry(edge.to),edge.fromPort,edge.toPort,edge.start,edge.end,edge.route,edge.points]);
+}
+
+/** @brief Recalculate changed paths and synchronize only changed SVG elements.
+ * @param [in] nodes Node lookup.
+ */
+function renderDocument(nodes) {
+  const keep=new Set();
+  for (const e of doc.edges) {
+    keep.add(e.id);
+    const key=routeKey(e,nodes);
+    if (routeCache.get(e.id)?.key!==key) { routeCache.set(e.id,{key,points:edgePath(e,nodes)}); }
+  }
+  for (const id of routeCache.keys()) { if (!keep.has(id)) { routeCache.delete(id); } }
+  syncLayer($("edges"),edgeElements,doc.edges,e=>JSON.stringify([routeCache.get(e.id).key,e.type,selection.has(e.id)]),e=>edgeGraphic(e,nodes,true,routeCache.get(e.id).points));
+  syncLayer($("nodes"),nodeElements,doc.nodes,n=>JSON.stringify(n),n=>{
+    const g=svg("g",{transform:"translate("+n.x+" "+n.y+")",class:"node","data-id":n.id});
+    g.append(graphic(n));return g;
+  });
+  syncLayer($("edgeLabels"),labelElements,doc.edges.filter(e=>e.label||e.fromLabel||e.toLabel),e=>JSON.stringify([routeCache.get(e.id).key,e.label,e.fromLabel,e.toLabel,e.labelOffsets]),e=>edgeLabels(e,nodes,true,routeCache.get(e.id).points));
+}
+
+/** @brief Update viewport transforms without rebuilding diagram geometry. */
+function renderViewport() {
   $("world").setAttribute("transform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("dots").setAttribute("patternTransform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("zoom").textContent=Math.round(view.scale*100)+"%";
-  const p=doc,map=new Map(p.nodes.map(n=>[n.id,n]));
-  $("edges").replaceChildren(...p.edges.map(e=>edgeGraphic(e,map,true)));
-  $("nodes").replaceChildren();
-  $("edgeLabels").replaceChildren(...p.edges.filter(e=>e.label||e.fromLabel||e.toLabel).map(e=>edgeLabels(e,map,true)));
+}
+
+/** @brief Draw temporary editing handles and connection previews.
+ * @param [in] map Node lookup.
+ */
+function renderOverlay(map) {
+  const p=doc;
   $("overlay").replaceChildren();
   for (const n of p.nodes) {
-    const g=svg("g",{transform:"translate("+n.x+" "+n.y+")",class:"node","data-id":n.id});
-    g.append(graphic(n));$("nodes").append(g);
     if (selection.has(n.id)||source===n.id) {
       const overlay=svg("g",{transform:"translate("+n.x+" "+n.y+")"});
       const color="#f97316",r=5/view.scale;
@@ -327,7 +389,7 @@ function render() {
   }
   if (selection.size===1) {
     const e=p.edges.find(e=>selection.has(e.id));
-    if (e) { renderEdgeHandles(e,map); }
+    if (e) { renderEdgeHandles(e,map,routeCache.get(e.id)?.points); }
   }
   renderPorts();
   if (gesture?.type==="connect") {
@@ -337,9 +399,19 @@ function render() {
       $("overlay").append(svg("polyline",{points:points.map(p=>p.x+","+p.y).join(" "),fill:"none",stroke:"#f97316","stroke-width":2/view.scale,"stroke-dasharray":"5 4","pointer-events":"none"}));
     }
   }
-  $("delete").disabled=!selection.size;
-  $("duplicate").disabled=!p.nodes.some(n=>selection.has(n.id))&&!p.edges.some(e=>selection.has(e.id)&&e.from===null&&e.to===null);
   positionInlineEditor();
+}
+
+/** @brief Refresh drawing layers and viewport.
+ * @param [in] viewOnly Whether document geometry remains unchanged.
+ */
+function render(viewOnly=false) {
+  renderViewport();
+  const map=new Map(doc.nodes.map(n=>[n.id,n]));
+  if (!viewOnly) { renderDocument(map); }
+  renderOverlay(map);
+  $("delete").disabled=!selection.size;
+  $("duplicate").disabled=!doc.nodes.some(n=>selection.has(n.id))&&!doc.edges.some(e=>selection.has(e.id)&&e.from===null&&e.to===null);
 }
 
 /** @brief Determine the text editor geometry for a selected item.
@@ -521,7 +593,7 @@ function connect(from,to,start=null,end=null,points=[],route=$("edgeRoute").valu
  */
 function zoom(scale,x=canvas.clientWidth/2,y=canvas.clientHeight/2) {
   const next=Math.max(.2,Math.min(4,scale)),ratio=next/view.scale;
-  view.x=x-(x-view.x)*ratio;view.y=y-(y-view.y)*ratio;view.scale=next;render();
+  view.x=x-(x-view.x)*ratio;view.y=y-(y-view.y)*ratio;view.scale=next;render(true);
 }
 /** @brief Duplicate selected nodes and their internal edges. */
 function duplicate() {
@@ -561,7 +633,8 @@ function buildExport() {
     const box=element.getBBox();
     include({x:n.x+box.x,y:n.y+box.y});include({x:n.x+box.x+box.width,y:n.y+box.y+box.height});
   }
-  for (const e of p.edges) { for (const q of edgePath(e,nodes)) { include(q); } }
+  const paths=new Map(p.edges.map(e=>[e.id,edgePath(e,nodes)]));
+  for (const path of paths.values()) { for (const q of path) { include(q); } }
   for (const label of $("edgeLabels").querySelectorAll("text")) {
     const box=label.getBBox();
     include({x:box.x,y:box.y});include({x:box.x+box.width,y:box.y+box.height});
@@ -570,10 +643,9 @@ function buildExport() {
   const out=svg("svg",{viewBox:[x,y,w,h].join(" "),width:w,height:h});
   const defs=$("defs").cloneNode(true);defs.removeAttribute("id");defs.querySelector("#dots").remove();
   out.append(defs,svg("rect",{x,y,width:w,height:h,fill:"white"}));
-  const map=new Map(p.nodes.map(n=>[n.id,n]));
-  for (const e of p.edges) { out.append(edgeGraphic(e,map,false)); }
+  for (const e of p.edges) { out.append(edgeGraphic(e,nodes,false,paths.get(e.id))); }
   for (const n of p.nodes) { const g=graphic(n);g.setAttribute("transform","translate("+n.x+" "+n.y+")");out.append(g); }
-  for (const e of p.edges) { if (e.label||e.fromLabel||e.toLabel) { out.append(edgeLabels(e,map,false)); } }
+  for (const e of p.edges) { if (e.label||e.fromLabel||e.toLabel) { out.append(edgeLabels(e,nodes,false,paths.get(e.id))); } }
   return {source:new XMLSerializer().serializeToString(out),width:w,height:h};
 }
 
@@ -789,7 +861,7 @@ canvas.addEventListener("pointermove",e=>{
     const dx=grid(p.x-g.start.x),dy=grid(p.y-g.start.y);
     for (const original of g.nodes) { const n=doc.nodes.find(n=>n.id===original.id);n.x=grid(original.x+dx);n.y=grid(original.y+dy); }
   }
-  render();
+  render(g.type==="pan"||g.type==="connect");
 });
 canvas.addEventListener("pointerup",e=>{
   const tap=tapStart;tapStart=null;
@@ -832,7 +904,7 @@ canvas.addEventListener("wheel",e=>{
   finishInlineEdit(true);
   const r=canvas.getBoundingClientRect();
   if (e.ctrlKey||e.metaKey) { zoom(view.scale*Math.exp(-e.deltaY*.004),e.clientX-r.left,e.clientY-r.top); }
-  else { view.x-=e.deltaX;view.y-=e.deltaY;render(); }
+  else { view.x-=e.deltaX;view.y-=e.deltaY;render(true); }
 },{passive:false});
 $("undo").onclick=()=>restore(undo,redo);
 $("redo").onclick=()=>restore(redo,undo);
@@ -840,7 +912,7 @@ $("delete").onclick=()=>edit(()=>{deleteItems(doc,selection);selection.clear();}
 $("duplicate").onclick=duplicate;
 $("minus").onclick=()=>zoom(view.scale/1.25);
 $("plus").onclick=()=>zoom(view.scale*1.25);
-$("zoom").onclick=()=>{view={x:0,y:0,scale:1};render();};
+$("zoom").onclick=()=>{view={x:0,y:0,scale:1};render(true);};
 /** @brief Synchronize the single sidebar toggle with visibility. */
 function syncPanelButtons() {
   $("paletteToggle").setAttribute("aria-pressed",String(!$("sidebar").hidden));

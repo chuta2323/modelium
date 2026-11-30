@@ -1,13 +1,15 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, deleteItems, boundary, nodeTextField, nodeTextBounds} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
-const STORAGE_KEY = "modelium.document.v1";
+const STORAGE_KEY = "modelium.document.v2";
+const LEGACY_STORAGE_KEY = "modelium.document.v1";
 const GRID_SIZE = 20;
 const HISTORY_LIMIT = 100;
 const $ = id => document.getElementById(id);
 const canvas = $("canvas");
 let doc = createDocument();
+let deferredMigration = false;
 let selection = new Set();
 let undo = [], redo = [];
 let mode = "select", source = null, gesture = null;
@@ -27,10 +29,6 @@ function svg(tag, attrs={}, content="") {
   el.textContent=content;
   return el;
 }
-/** @brief Get the active diagram.
- * @return Diagram.
- */
-function page() { return doc.pages[doc.active]; }
 /** @brief Serialize the document.
  * @return JSON.
  */
@@ -47,8 +45,13 @@ function history(before) {
 /** @brief Persist the current document and update action availability. */
 function persist() {
   try {
-    localStorage.setItem(STORAGE_KEY,snapshot());
-    $("status").textContent="ブラウザ内保存済み";
+    if (deferredMigration&&snapshot()===JSON.stringify(createDocument())) {
+      $("status").textContent="旧図面は保持済み・未移行";
+    } else {
+      localStorage.setItem(STORAGE_KEY,snapshot());
+      deferredMigration=false;
+      $("status").textContent="ブラウザ内保存済み";
+    }
     $("status").classList.remove("error");
   } catch {
     $("status").textContent="自動保存不可：JSON保存してください";
@@ -57,7 +60,7 @@ function persist() {
   $("undo").disabled=!undo.length;
   $("redo").disabled=!redo.length;
   $("delete").disabled=!selection.size;
-  $("duplicate").disabled=!page().nodes.some(n=>selection.has(n.id));
+  $("duplicate").disabled=!doc.nodes.some(n=>selection.has(n.id));
 }
 /** @brief Apply a document edit and refresh the editor.
  * @param [in] change Mutation callback.
@@ -169,7 +172,7 @@ function render() {
   $("world").setAttribute("transform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("dots").setAttribute("patternTransform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
   $("zoom").textContent=Math.round(view.scale*100)+"%";
-  const p=page(),map=new Map(p.nodes.map(n=>[n.id,n]));
+  const p=doc,map=new Map(p.nodes.map(n=>[n.id,n]));
   $("edges").replaceChildren(...p.edges.map(e=>edgeGraphic(e,map,true)));
   $("nodes").replaceChildren();
   $("overlay").replaceChildren();
@@ -205,7 +208,7 @@ function render() {
  */
 function textBounds(item,key) {
   if (Object.hasOwn(item,"from")) {
-    const p=page(),a=p.nodes.find(n=>n.id===item.from),b=p.nodes.find(n=>n.id===item.to);
+    const p=doc,a=p.nodes.find(n=>n.id===item.from),b=p.nodes.find(n=>n.id===item.to);
     const start=boundary(a,b),end=boundary(b,a);
     const ratio=key==="fromLabel"?.12:key==="toLabel"?.88:.5;
     const width=key==="label"?Math.max(110,Math.min(260,Math.hypot(end.x-start.x,end.y-start.y))):90;
@@ -250,7 +253,7 @@ function finishInlineEdit(commit) {
 function startInlineEdit(id,key) {
   if (!key||mode!=="select") return;
   finishInlineEdit(true);
-  const p=page(),item=p.nodes.find(n=>n.id===id)||p.edges.find(e=>e.id===id);
+  const p=doc,item=p.nodes.find(n=>n.id===id)||p.edges.find(e=>e.id===id);
   if (!item) return;
   const b=textBounds(item,key);
   const input=document.createElement(b.multiline?"textarea":"input");
@@ -294,7 +297,7 @@ function properties() {
   const box=$("properties");box.replaceChildren();
   if (selection.size!==1) { box.textContent=selection.size?selection.size+" 個の要素を選択中":"図形または接続線を選択してください。";return; }
   const id=[...selection][0];
-  const n=page().nodes.find(n=>n.id===id),e=page().edges.find(e=>e.id===id),item=n||e;
+  const n=doc.nodes.find(n=>n.id===id),e=doc.edges.find(e=>e.id===id),item=n||e;
   if (!item) return;
   const field=(key,title,kind="input",options=null)=>{
     const label=document.createElement("label"),input=document.createElement(kind);
@@ -313,18 +316,8 @@ function properties() {
     field("type","接続線","select",EDGES);field("label","ラベル");field("fromLabel","接続元の多重度");field("toLabel","接続先の多重度");
   }
 }
-/** @brief Render page tabs. */
-function tabs() {
-  $("tabs").replaceChildren();
-  doc.pages.forEach((p,i)=>{
-    const button=document.createElement("button");button.textContent=p.name;button.setAttribute("aria-current",String(i===doc.active));
-    button.onclick=()=>{doc.active=i;selection.clear();source=null;view={x:0,y:0,scale:1};refresh();};
-    $("tabs").append(button);
-  });
-  $("removePage").disabled=doc.pages.length===1;
-}
 /** @brief Refresh all UI after a document change. */
-function refresh() { render();properties();tabs();syncPanelButtons();persist(); }
+function refresh() { render();properties();syncPanelButtons();persist(); }
 /** @brief Convert screen coordinates to document coordinates.
  * @param [in] e Pointer event.
  * @return Document point.
@@ -345,9 +338,9 @@ function grid(value) { return snap?Math.round(value/GRID_SIZE)*GRID_SIZE:value; 
 function addNode(type,pos) {
   if (!Object.hasOwn(SHAPES,type)) return;
   const [name,w,h]=SHAPES[type],id=crypto.randomUUID();
-  if (page().nodes.length>=3000) { alert("図形数の上限です。");return; }
+  if (doc.nodes.length>=3000) { alert("図形数の上限です。");return; }
   edit(()=>{
-    page().nodes.push({id,type,x:grid(pos.x-w/2),y:grid(pos.y-h/2),w,h,label:["start","end","fork"].includes(type)?"":name,attributes:"",operations:""});
+    doc.nodes.push({id,type,x:grid(pos.x-w/2),y:grid(pos.y-h/2),w,h,label:["start","end","fork"].includes(type)?"":name,attributes:"",operations:""});
     selection=new Set([id]);source=null;
   });
   if (matchMedia("(max-width:760px)").matches) { setPanelVisible("palettePanel",false); }
@@ -357,10 +350,10 @@ function addNode(type,pos) {
  * @param [in] to Target identifier.
  */
 function connect(from,to) {
-  if (from===to||!page().nodes.some(n=>n.id===from)||!page().nodes.some(n=>n.id===to)) return;
-  if (page().edges.length>=6000) { alert("接続線数の上限です。");return; }
+  if (from===to||!doc.nodes.some(n=>n.id===from)||!doc.nodes.some(n=>n.id===to)) return;
+  if (doc.edges.length>=6000) { alert("接続線数の上限です。");return; }
   const id=crypto.randomUUID();
-  edit(()=>{page().edges.push({id,from,to,type:$("edgeType").value,label:"",fromLabel:"",toLabel:""});selection=new Set([id]);source=null;});
+  edit(()=>{doc.edges.push({id,from,to,type:$("edgeType").value,label:"",fromLabel:"",toLabel:""});selection=new Set([id]);source=null;});
 }
 /** @brief Switch editor interaction mode.
  * @param [in] next Mode.
@@ -382,7 +375,7 @@ function zoom(scale,x=canvas.clientWidth/2,y=canvas.clientHeight/2) {
 }
 /** @brief Duplicate selected nodes and their internal edges. */
 function duplicate() {
-  const p=page(),selected=p.nodes.filter(n=>selection.has(n.id)),map=new Map(selected.map(n=>[n.id,crypto.randomUUID()]));
+  const p=doc,selected=p.nodes.filter(n=>selection.has(n.id)),map=new Map(selected.map(n=>[n.id,crypto.randomUUID()]));
   const links=p.edges.filter(e=>map.has(e.from)&&map.has(e.to));
   if (p.nodes.length+selected.length>3000||p.edges.length+links.length>6000) { alert("図形または接続線数の上限です。");return; }
   edit(()=>{
@@ -402,7 +395,7 @@ function download(name,type,content) {
 }
 /** @brief Export the active page as SVG without editor overlays. */
 function exportSvg() {
-  const p=page();
+  const p=doc;
   if (!p.nodes.length) { alert("出力する図形がありません。");return; }
   const x=Math.min(...p.nodes.map(n=>n.x))-50,y=Math.min(...p.nodes.map(n=>n.y))-50;
   const w=Math.max(...p.nodes.map(n=>n.x+n.w))-x+50,h=Math.max(...p.nodes.map(n=>n.y+n.h))-y+50;
@@ -464,7 +457,7 @@ canvas.addEventListener("pointerdown",e=>{
   tapStart=null;
   const id=e.target.closest("[data-id]")?.dataset.id;
   const port=e.target.closest("[data-port]")?.dataset.port,resize=e.target.closest("[data-resize]")?.dataset.resize;
-  const n=page().nodes.find(n=>n.id===id);
+  const n=doc.nodes.find(n=>n.id===id);
   const p=point(e);
   if (mode==="select"&&e.button===0&&!e.shiftKey&&!port&&!resize&&id) {
     const key=n?nodeTextField(n,p.y-n.y):e.target.closest("[data-text-key]")?.dataset.textKey||"label";
@@ -480,13 +473,13 @@ canvas.addEventListener("pointerdown",e=>{
     else { source=null;render(); }
     return;
   } else if (resize) {
-    const item=page().nodes.find(n=>n.id===resize);
+    const item=doc.nodes.find(n=>n.id===resize);
     gesture={type:"resize",id:resize,start:p,w:item.w,h:item.h,before:snapshot()};
   } else if (id) {
     if (e.shiftKey) {
       if (selection.has(id)) { selection.delete(id); } else { selection.add(id); }
     } else if (!selection.has(id)) { selection=new Set([id]); }
-    if (n&&selection.has(id)) { gesture={type:"move",start:p,before:snapshot(),nodes:page().nodes.filter(n=>selection.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y}))}; }
+    if (n&&selection.has(id)) { gesture={type:"move",start:p,before:snapshot(),nodes:doc.nodes.filter(n=>selection.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y}))}; }
   } else { selection.clear(); }
   if (gesture) { canvas.setPointerCapture(e.pointerId); }
   render();properties();
@@ -499,11 +492,11 @@ canvas.addEventListener("pointermove",e=>{
     view.x=g.vx+e.clientX-g.x;view.y=g.vy+e.clientY-g.y;
   } else if (g.type==="connect") { g.current=p; }
   else if (g.type==="resize") {
-    const n=page().nodes.find(n=>n.id===g.id),minH=["class","interface"].includes(n.type)?80:20;
+    const n=doc.nodes.find(n=>n.id===g.id),minH=["class","interface"].includes(n.type)?80:20;
     n.w=Math.max(20,grid(g.w+p.x-g.start.x));n.h=Math.max(minH,grid(g.h+p.y-g.start.y));
   } else if (g.type==="move") {
     const dx=grid(p.x-g.start.x),dy=grid(p.y-g.start.y);
-    for (const original of g.nodes) { const n=page().nodes.find(n=>n.id===original.id);n.x=original.x+dx;n.y=original.y+dy; }
+    for (const original of g.nodes) { const n=doc.nodes.find(n=>n.id===original.id);n.x=original.x+dx;n.y=original.y+dy; }
   }
   render();
 });
@@ -533,7 +526,7 @@ for (const key of ["select","connect","pan"]) { $(key).onclick=()=>setMode(key);
 $("snap").onclick=()=>{snap=!snap;$("snap").setAttribute("aria-pressed",String(snap));};
 $("undo").onclick=()=>restore(undo,redo);
 $("redo").onclick=()=>restore(redo,undo);
-$("delete").onclick=()=>edit(()=>{deleteItems(page(),selection);selection.clear();});
+$("delete").onclick=()=>edit(()=>{deleteItems(doc,selection);selection.clear();});
 $("duplicate").onclick=duplicate;
 $("minus").onclick=()=>zoom(view.scale/1.25);
 $("plus").onclick=()=>zoom(view.scale*1.25);
@@ -560,6 +553,29 @@ function setPanelVisible(panel,visible) {
 for (const [id,panel] of [["paletteToggle","palettePanel"],["propertiesToggle","propertiesPanel"]]) {
   $(id).onclick=()=>setPanelVisible(panel,$(panel).hidden);
 }
+/** @brief Read a drawing, optionally selecting one from a legacy file.
+ * @param [in] data Parsed file or browser storage.
+ * @param [in] local Whether this is a legacy autosave.
+ * @return Normalized drawing, or null when cancelled.
+ */
+function readDrawing(data,local=false) {
+  if (data?.version!==1) return normalizeDocument(data);
+  if (!Array.isArray(data.pages)||!data.pages.length||data.pages.length>100) throw Error("旧形式の図面が不正です。");
+  if (data.pages.length===1) return importLegacyDrawing(data,0);
+  if (local&&confirm("以前の自動保存には複数の図面があります。全図面を含む旧形式JSONをバックアップしますか？")) {
+    download("modelium-legacy.json","application/json",JSON.stringify(data,null,2));
+  }
+  const names=data.pages.map((p,i)=>(i+1)+": "+String(p?.name??"図面").slice(0,100)).join("\n");
+  const initial=Number.isInteger(data.active)&&data.active>=0&&data.active<data.pages.length?data.active+1:1;
+  for (;;) {
+    const choice=prompt("読み込む図面の番号を選択してください。元のデータは変更されません。\n"+names,String(initial));
+    if (choice===null) return null;
+    const value=choice.trim(),index=Number(value)-1;
+    if (/^[0-9]+$/.test(value)&&Number.isInteger(index)&&index>=0&&index<data.pages.length) return importLegacyDrawing(data,index);
+    alert("一覧にある図面番号を指定してください。");
+  }
+}
+
 $("new").onclick=()=>{
   if (!confirm("新しいドキュメントを作成しますか？ 必要な場合は先にJSONを保存してください。")) return;
   edit(()=>{doc=createDocument();selection.clear();source=null;view={x:0,y:0,scale:1};});
@@ -572,17 +588,12 @@ $("file").onchange=async e=>{
   if (!file) return;
   try {
     if (file.size>20*1024*1024) throw Error("ファイルが大きすぎます。");
-    const next=normalizeDocument(JSON.parse(await file.text()));
+    const next=readDrawing(JSON.parse(await file.text()));
+    if (!next) return;
     if (!confirm("現在のドキュメントを読み込んだファイルに置き換えますか？")) return;
     edit(()=>{doc=next;selection.clear();source=null;view={x:0,y:0,scale:1};});
   } catch (error) { alert("読み込み失敗: "+error.message); }
 };
-$("addPage").onclick=()=>{
-  if (doc.pages.length>=100) { alert("図面数の上限です。");return; }
-  edit(()=>{doc.pages.push({name:"図面 "+(doc.pages.length+1),nodes:[],edges:[]});doc.active=doc.pages.length-1;selection.clear();source=null;view={x:0,y:0,scale:1};});
-};
-$("renamePage").onclick=()=>{const name=prompt("図面名",page().name);if (name?.trim()) { edit(()=>{page().name=name.trim().slice(0,100);}); }};
-$("removePage").onclick=()=>{if (doc.pages.length>1&&confirm("この図面を削除しますか？")) { edit(()=>{doc.pages.splice(doc.active,1);doc.active=Math.min(doc.active,doc.pages.length-1);selection.clear();source=null;}); }};
 document.addEventListener("keydown",e=>{
   if (e.target.closest?.("input,textarea,select,[contenteditable]")) return;
   const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
@@ -590,10 +601,10 @@ document.addEventListener("keydown",e=>{
   else if (mod&&key==="y") { e.preventDefault();restore(redo,undo); }
   else if (mod&&key==="d") { e.preventDefault();duplicate(); }
   else if (mod&&key==="s") { e.preventDefault();$("save").click(); }
-  else if (mod&&key==="a") { e.preventDefault();selection=new Set([...page().nodes,...page().edges].map(n=>n.id));render();properties(); }
+  else if (mod&&key==="a") { e.preventDefault();selection=new Set([...doc.nodes,...doc.edges].map(n=>n.id));render();properties(); }
   else if (key==="f2"&&selection.size===1&&mode==="select") {
     e.preventDefault();
-    const id=[...selection][0],node=page().nodes.find(n=>n.id===id);
+    const id=[...selection][0],node=doc.nodes.find(n=>n.id===id);
     startInlineEdit(id,node?nodeTextField(node,0):"label");
   }
   else if (key==="delete") { e.preventDefault();$("delete").click(); }
@@ -601,7 +612,16 @@ document.addEventListener("keydown",e=>{
 });
 try {
   const saved=localStorage.getItem(STORAGE_KEY);
-  if (saved) { doc=normalizeDocument(JSON.parse(saved)); }
+  if (saved) {
+    doc=normalizeDocument(JSON.parse(saved));
+  } else {
+    const legacy=localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy) {
+      deferredMigration=true;
+      const migrated=readDrawing(JSON.parse(legacy),true);
+      if (migrated) { doc=migrated;deferredMigration=false; }
+    }
+  }
 } catch (error) { alert("自動保存の読み込みに失敗しました: "+error.message); }
 if (matchMedia("(max-width:760px)").matches) { $("palettePanel").hidden=true;$("propertiesPanel").hidden=true; }
 setMode("select");refresh();

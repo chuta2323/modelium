@@ -1,22 +1,25 @@
 /** @file core.test.mjs @brief Regression tests for schema and geometry. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,deleteItems,boundary,nodeTextField,nodeTextBounds} from "../core.mjs";
+import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,importLegacyDrawing,deleteItems,boundary,nodeTextField,nodeTextBounds} from "../core.mjs";
 
-const fixture=()=>({version:1,active:0,pages:[{name:"Test",nodes:[{id:"a",type:"class",x:0,y:0,w:100,h:100},{id:"b",type:"usecase",x:200,y:0,w:100,h:100}],edges:[{id:"e",from:"a",to:"b",type:"association"}]}]});
+const fixture=()=>({version:2,nodes:[{id:"a",type:"class",x:0,y:0,w:100,h:100},{id:"b",type:"usecase",x:200,y:0,w:100,h:100}],edges:[{id:"e",from:"a",to:"b",type:"association"}]});
 test("empty document round trips",()=>assert.deepEqual(normalizeDocument(createDocument()),createDocument()));
-test("valid document and unknown fields",()=>{const data=fixture();data.pages[0].nodes[0].unknown=123;const n=normalizeDocument(data);assert.equal(n.pages[0].nodes.length,2);assert.equal(n.pages[0].nodes[0].unknown,undefined);});
-test("dangling edge rejected",()=>{const data=fixture();data.pages[0].edges[0].to="missing";assert.throws(()=>normalizeDocument(data));});
-test("duplicate node identifiers rejected",()=>{const data=fixture();data.pages[0].nodes[1].id="a";assert.throws(()=>normalizeDocument(data));});
-test("invalid dimensions rejected",()=>{const data=fixture();data.pages[0].nodes[0].w=0;assert.throws(()=>normalizeDocument(data));});
-test("node deletion cascades to edges",()=>{const p=fixture().pages[0];deleteItems(p,["a"]);assert.equal(p.nodes.length,1);assert.equal(p.edges.length,0);});
-test("edge-only deletion preserves nodes",()=>{const p=fixture().pages[0];deleteItems(p,["e"]);assert.equal(p.nodes.length,2);assert.equal(p.edges.length,0);});
-test("rectangle and ellipse boundaries",()=>{const [a,b]=fixture().pages[0].nodes;assert.deepEqual(boundary(a,b),{x:100,y:50});assert.deepEqual(boundary(b,a),{x:200,y:50});});
+test("valid document and unknown fields",()=>{const data=fixture();data.nodes[0].unknown=123;const n=normalizeDocument(data);assert.equal(n.nodes.length,2);assert.equal(n.nodes[0].unknown,undefined);});
+test("dangling edge rejected",()=>{const data=fixture();data.edges[0].to="missing";assert.throws(()=>normalizeDocument(data));});
+test("duplicate node identifiers rejected",()=>{const data=fixture();data.nodes[1].id="a";assert.throws(()=>normalizeDocument(data));});
+test("invalid dimensions rejected",()=>{const data=fixture();data.nodes[0].w=0;assert.throws(()=>normalizeDocument(data));});
+test("node deletion cascades to edges",()=>{const p=fixture();deleteItems(p,["a"]);assert.equal(p.nodes.length,1);assert.equal(p.edges.length,0);});
+test("edge-only deletion preserves nodes",()=>{const p=fixture();deleteItems(p,["e"]);assert.equal(p.nodes.length,2);assert.equal(p.edges.length,0);});
+test("rectangle and ellipse boundaries",()=>{const [a,b]=fixture().nodes;assert.deepEqual(boundary(a,b),{x:100,y:50});assert.deepEqual(boundary(b,a),{x:200,y:50});});
 test("decision boundary",()=>{const a={type:"decision",x:0,y:0,w:100,h:100};assert.deepEqual(boundary(a,{x:100,y:100,w:100,h:100}),{x:75,y:75});});
 
 test("15 unique diagram palettes reference available shapes",()=>{const items=PALETTE_GROUPS.flatMap(group=>group.items);assert.equal(items.length,15);assert.equal(new Set(items.map(item=>item.id)).size,15);for(const item of items){assert.ok(item.shapes.length);assert.ok(item.shapes.every(type=>Object.hasOwn(SHAPES,type)));}});
-test("flowchart shape types survive normalization",()=>{const d=createDocument();d.pages[0].nodes=["terminal","process","io","subprocess"].map((type,i)=>({id:String(i),type,x:0,y:0,w:160,h:64}));assert.deepEqual(normalizeDocument(d).pages[0].nodes.map(n=>n.type),["terminal","process","io","subprocess"]);});
+test("flowchart shape types survive normalization",()=>{const d=createDocument();d.nodes=["terminal","process","io","subprocess"].map((type,i)=>({id:String(i),type,x:0,y:0,w:160,h:64}));assert.deepEqual(normalizeDocument(d).nodes.map(n=>n.type),["terminal","process","io","subprocess"]);});
 test("input output shape boundary follows slanted side",()=>{const a={type:"io",x:0,y:0,w:160,h:64};assert.deepEqual(boundary(a,{x:200,y:0,w:160,h:64}),{x:150,y:32});});
 
 test("class text compartments select the intended field",()=>{const n={type:"class",x:20,y:40,w:190,h:120};assert.equal(nodeTextField(n,10),"label");assert.equal(nodeTextField(n,40),"attributes");assert.equal(nodeTextField(n,100),"operations");assert.equal(nodeTextBounds(n,"attributes").multiline,true);assert.equal(nodeTextBounds(n,"label").align,"center");});
 test("interface header and note bounds",()=>{const n={type:"interface",x:0,y:0,w:190,h:135};assert.equal(nodeTextField(n,35),"label");assert.equal(nodeTextField(n,42),"attributes");assert.equal(nodeTextBounds(n,"label").y,22);assert.equal(nodeTextField({type:"start"},0),null);assert.equal(nodeTextBounds({type:"note",x:0,y:0,w:160,h:100},"label").multiline,true);});
+
+test("legacy import selects one drawing and preserves source",()=>{const source={version:1,pages:[{name:"First",nodes:[],edges:[]},{name:"Second",...fixture()}],active:1};const original=JSON.stringify(source);assert.equal(importLegacyDrawing(source,0).nodes.length,0);assert.equal(importLegacyDrawing(source,1).nodes.length,2);assert.equal(importLegacyDrawing(source,1).version,2);assert.equal(JSON.stringify(source),original);assert.throws(()=>importLegacyDrawing(source,2));});
+test("single drawing format contains no page state",()=>{assert.deepEqual(createDocument(),{version:2,nodes:[],edges:[]});assert.throws(()=>normalizeDocument({version:1,pages:[]}));});

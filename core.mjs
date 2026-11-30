@@ -287,14 +287,14 @@ export const EDGES = {
  * @return Editable document.
  */
 export function createDocument() {
-  return {version:1, pages:[{name:"図面 1",nodes:[],edges:[]}],active:0};
+  return {version:2,nodes:[],edges:[]};
 }
 
 /** @brief Validate and normalize untrusted JSON without retaining unknown properties.
  * @param [in] data Parsed JSON data.
  * @return Valid editable document.
  */
-export function normalizeDocument(data) {
+function normalizeLegacyDocument(data) {
   if (!data || data.version!==1 || !Array.isArray(data.pages) || !data.pages.length || data.pages.length>100) throw new Error("未対応または不正なファイル形式です。");
   const string = (value, max) => typeof value==="string" ? value.slice(0,max) : "";
   const pages = data.pages.map(p => {
@@ -314,6 +314,28 @@ export function normalizeDocument(data) {
     return {name:string(p.name,100)||"図面",nodes,edges};
   });
   return {version:1,pages,active:Number.isInteger(data.active)&&data.active>=0&&data.active<pages.length?data.active:0};
+}
+
+/** @brief Validate a single drawing document.
+ * @param [in] data Parsed document.
+ * @return Normalized drawing.
+ */
+export function normalizeDocument(data) {
+  if (!data||data.version!==2) throw new Error("未対応または不正なファイル形式です。");
+  const p=normalizeLegacyDocument({version:1,pages:[data]}).pages[0];
+  return {version:2,nodes:p.nodes,edges:p.edges};
+}
+
+/** @brief Extract one drawing from a version-1 file without modifying it.
+ * @param [in] data Legacy document.
+ * @param [in] index Selected drawing index.
+ * @return Normalized drawing.
+ */
+export function importLegacyDrawing(data,index) {
+  if (!data||data.version!==1||!Array.isArray(data.pages)||data.pages.length>100||!Number.isInteger(index)||index<0||index>=data.pages.length) throw new Error("旧形式の図面が不正です。");
+  const p=data.pages[index];
+  if (!p||typeof p!=="object") throw new Error("旧形式の図面が不正です。");
+  return normalizeDocument({version:2,nodes:p.nodes,edges:p.edges});
 }
 
 /** @brief Delete selected items and their incident edges.

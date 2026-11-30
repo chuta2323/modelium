@@ -18,8 +18,8 @@
 #palette svg [fill="white"]{fill:var(--surface)}
 #palette svg [stroke="#333"]{stroke:var(--ink)}
 #palette svg [fill="#333"]{fill:var(--ink)}
-#palette svg [fill="#252525"]{fill:var(--ink)}#edgeType,#paletteType{width:100%;min-height:38px}#paletteType{margin-bottom:10px}#paletteNotice{margin:6px 0 10px}#surface{position:relative;flex:1;min-width:0;overflow:hidden;background:var(--canvas)}#canvas{width:100%;height:100%;display:block;touch-action:none;user-select:none}.node{cursor:move}.edge{cursor:pointer}.port{cursor:crosshair}.resize{cursor:nwse-resize}#hint{position:absolute;bottom:12px;left:12px;pointer-events:none;background:#fffffff0;color:#555;border:1px solid #ddd;padding:6px 10px;border-radius:5px;font-size:12px;max-width:90%}label{display:block;margin:10px 0;color:var(--muted);font-size:12px}label input,label select,label textarea{display:block;width:100%;margin-top:4px}textarea{min-height:80px;resize:vertical}footer{background:var(--bg);border-top:1px solid var(--line);flex-wrap:nowrap;overflow:auto}footer button{white-space:nowrap}#tabs{display:flex;gap:4px}#status{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}[hidden]{display:none!important}
-@media(max-width:760px){.subtitle{display:none}.panel{position:absolute;top:0;bottom:0;z-index:2;box-shadow:0 4px 15px #0003}.left{left:0}.right{right:0;width:220px}header,nav,footer{padding:6px;gap:4px}button{min-height:44px}#status:not(.error){display:none}h1{font-size:23px}}
+#palette svg [fill="#252525"]{fill:var(--ink)}#edgeType,#paletteType{width:100%;min-height:38px}#paletteType{margin-bottom:10px}#paletteNotice{margin:6px 0 10px}#surface{position:relative;flex:1;min-width:0;overflow:hidden;background:var(--canvas)}#canvas{width:100%;height:100%;display:block;touch-action:none;user-select:none}.node{cursor:move}.edge{cursor:pointer}.port{cursor:crosshair}.resize{cursor:nwse-resize}#hint{position:absolute;bottom:12px;left:12px;pointer-events:none;background:#fffffff0;color:#555;border:1px solid #ddd;padding:6px 10px;border-radius:5px;font-size:12px;max-width:90%}label{display:block;margin:10px 0;color:var(--muted);font-size:12px}label input,label select,label textarea{display:block;width:100%;margin-top:4px}textarea{min-height:80px;resize:vertical}footer{background:var(--bg);border-top:1px solid var(--line);flex-wrap:nowrap;overflow:auto}#status{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}[hidden]{display:none!important}
+@media(max-width:760px){.subtitle{display:none}.panel{position:absolute;top:0;bottom:0;z-index:2;box-shadow:0 4px 15px #0003}.left{left:0}.right{right:0;width:220px}header,nav,footer{padding:6px;gap:4px}button{min-height:44px}footer{padding:3px 8px}h1{font-size:23px}}
 
 /* Compact icon controls; visible names remain on diagrams and form inputs. */
 .icon-button{width:40px;height:40px;min-width:40px;min-height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;border-color:transparent}
@@ -33,10 +33,10 @@ nav{overflow-x:auto;gap:8px;scrollbar-width:thin}
 nav .tool-group+.tool-group{border-left:1px solid var(--line);padding-left:8px}
 nav .tool-group:last-child{margin-left:auto}
 #zoom{min-width:58px;padding:5px;background:var(--field);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--ink)}
-#tabs{overflow-x:auto;min-width:0;scrollbar-width:thin}
-#tabs button{flex:none;background:var(--field);border-color:var(--line)}
-#tabs button[aria-current=true]{background:var(--surface);border-color:var(--accent);color:var(--accent)}
-footer{overflow:visible}
+
+
+
+footer{overflow:visible;padding:3px 12px;min-height:24px}
 #status{white-space:normal;font-size:11px;max-width:220px}
 #status:not(.error){color:var(--signal)}
 #status:not(.error):not(:empty)::before{content:"";display:inline-block;width:6px;height:6px;margin-right:6px;background:var(--signal);border-radius:50%;vertical-align:1px}
@@ -51,8 +51,7 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
   header h1{white-space:nowrap}
   header .tool-group{gap:1px}
   nav .tool-group:last-child{margin-left:0}
-  footer .tool-group{gap:1px}
-  #status.error{position:fixed;bottom:58px;right:8px;max-width:calc(100vw - 16px);padding:6px;background:var(--surface);border:1px solid var(--line);z-index:3}
+  #status.error{max-width:100%;overflow-wrap:anywhere}
 }
 @media(max-width:340px){header{flex-wrap:wrap}header .grow{display:none}header .tool-group{margin-left:auto}}
 

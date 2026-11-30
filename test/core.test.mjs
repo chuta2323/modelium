@@ -1,7 +1,7 @@
 /** @file core.test.mjs @brief Regression tests for schema and geometry. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createDocument,normalizeDocument,deleteItems,boundary} from "../core.mjs";
+import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,deleteItems,boundary} from "../core.mjs";
 
 const fixture=()=>({version:1,active:0,pages:[{name:"Test",nodes:[{id:"a",type:"class",x:0,y:0,w:100,h:100},{id:"b",type:"usecase",x:200,y:0,w:100,h:100}],edges:[{id:"e",from:"a",to:"b",type:"association"}]}]});
 test("empty document round trips",()=>assert.deepEqual(normalizeDocument(createDocument()),createDocument()));
@@ -13,3 +13,7 @@ test("node deletion cascades to edges",()=>{const p=fixture().pages[0];deleteIte
 test("edge-only deletion preserves nodes",()=>{const p=fixture().pages[0];deleteItems(p,["e"]);assert.equal(p.nodes.length,2);assert.equal(p.edges.length,0);});
 test("rectangle and ellipse boundaries",()=>{const [a,b]=fixture().pages[0].nodes;assert.deepEqual(boundary(a,b),{x:100,y:50});assert.deepEqual(boundary(b,a),{x:200,y:50});});
 test("decision boundary",()=>{const a={type:"decision",x:0,y:0,w:100,h:100};assert.deepEqual(boundary(a,{x:100,y:100,w:100,h:100}),{x:75,y:75});});
+
+test("15 unique diagram palettes reference available shapes",()=>{const items=PALETTE_GROUPS.flatMap(group=>group.items);assert.equal(items.length,15);assert.equal(new Set(items.map(item=>item.id)).size,15);for(const item of items){assert.ok(item.shapes.length);assert.ok(item.shapes.every(type=>Object.hasOwn(SHAPES,type)));}});
+test("flowchart shape types survive normalization",()=>{const d=createDocument();d.pages[0].nodes=["terminal","process","io","subprocess"].map((type,i)=>({id:String(i),type,x:0,y:0,w:160,h:64}));assert.deepEqual(normalizeDocument(d).pages[0].nodes.map(n=>n.type),["terminal","process","io","subprocess"]);});
+test("input output shape boundary follows slanted side",()=>{const a={type:"io",x:0,y:0,w:160,h:64};assert.deepEqual(boundary(a,{x:200,y:0,w:160,h:64}),{x:150,y:32});});

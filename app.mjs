@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, EDGES, createDocument, normalizeDocument, deleteItems, boundary} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, deleteItems, boundary} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v1";
@@ -123,6 +123,14 @@ function graphic(n) {
   } else if (n.type==="note") {
     g.append(svg("path",{d:"M0 0 H"+(w-15)+" L"+w+" 15 V"+h+" H0 Z",...style}),svg("path",{d:"M"+(w-15)+" 0 V15 H"+w,fill:"none",stroke:"#333"}));
     lines(n.label,8,19,Math.floor((h-4)/15));
+  } else if (n.type==="terminal") {
+    g.append(rect(0,0,w,h,Math.min(w,h)/2),label(w/2,h/2+4,n.label));
+  } else if (n.type==="process"||n.type==="subprocess") {
+    g.append(rect(0,0,w,h),label(w/2,h/2+4,n.label));
+    if (n.type==="subprocess") { const inset=Math.min(12,w/4);g.append(line(inset,0,inset,h),line(w-inset,0,w-inset,h)); }
+  } else if (n.type==="io") {
+    const slant=Math.min(20,w/4);
+    g.append(svg("polygon",{points:[slant,0,w,0,w-slant,h,0,h].join(" "),...style}),label(w/2,h/2+4,n.label));
   } else if (n.type==="component") {
     g.append(rect(0,0,w,h),rect(w-30,8,20,24),rect(w-34,12,8,5),rect(w-34,22,8,5),label(w/2,h/2+8,n.label));
   } else {
@@ -310,16 +318,41 @@ function exportSvg() {
   download("modelium.svg","image/svg+xml",new XMLSerializer().serializeToString(out));
 }
 
-definitions();
-for (const [type,[name,w,h]] of Object.entries(SHAPES)) {
-  const button=document.createElement("button");button.draggable=true;
-  const icon=svg("svg",{viewBox:"-5 -5 "+(w+10)+" "+(h+10),"aria-hidden":"true"});
-  icon.append(graphic({type,w,h,label:"",attributes:"",operations:""}));
-  button.append(icon,document.createTextNode(name));
-  button.onclick=()=>addNode(type,{x:(canvas.clientWidth/2-view.x)/view.scale,y:(canvas.clientHeight/2-view.y)/view.scale});
-  button.ondragstart=e=>e.dataTransfer.setData("application/x-modelium-shape",type);
-  $("palette").append(button);
+/** @brief Render the selected diagram palette without changing the drawing. */
+function renderPalette() {
+  const selected=PALETTE_GROUPS.flatMap(group=>group.items).find(item=>item.id===$("paletteType").value);
+  const types=selected?selected.shapes:Object.keys(SHAPES);
+  $("palette").replaceChildren();
+  $("paletteNotice").textContent=selected?.partial?"共通図形のみ。専用図形・操作は順次対応予定。":"必要な図形セットへ自由に切り替えできます。";
+  for (const type of types) {
+    const [name,w,h]=SHAPES[type];
+    const button=document.createElement("button");button.draggable=true;
+    const icon=svg("svg",{viewBox:"-5 -5 "+(w+10)+" "+(h+10),"aria-hidden":"true"});
+    icon.append(graphic({type,w,h,label:"",attributes:"",operations:""}));
+    button.append(icon,document.createTextNode(name));
+    button.onclick=()=>addNode(type,{x:(canvas.clientWidth/2-view.x)/view.scale,y:(canvas.clientHeight/2-view.y)/view.scale});
+    button.ondragstart=e=>e.dataTransfer.setData("application/x-modelium-shape",type);
+    $("palette").append(button);
+  }
 }
+
+/** @brief Initialize diagram categories and palette switching. */
+function initPalette() {
+  const select=$("paletteType");
+  for (const group of PALETTE_GROUPS) {
+    const category=document.createElement("optgroup");category.label=group.category;
+    for (const item of group.items) {
+      const option=document.createElement("option");option.value=item.id;option.textContent=item.label;
+      category.append(option);
+    }
+    select.append(category);
+  }
+  select.addEventListener("change",renderPalette);
+  renderPalette();
+}
+
+definitions();
+initPalette();
 for (const [value,name] of Object.entries(EDGES)) {
   const o=document.createElement("option");o.value=value;o.textContent=name;$("edgeType").append(o);
 }

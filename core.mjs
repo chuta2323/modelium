@@ -64,8 +64,214 @@ export const SHAPES = {
     "フォーク / ジョイン",
     140,
     20
+  ],
+  "terminal": [
+    "開始／終了",
+    150,
+    48
+  ],
+  "process": [
+    "処理",
+    160,
+    64
+  ],
+  "io": [
+    "入出力",
+    160,
+    64
+  ],
+  "subprocess": [
+    "定義済み処理",
+    180,
+    64
   ]
 };
+
+/** @brief Diagram-specific shape collections; shared shape IDs are reused across palettes. */
+export const PALETTE_GROUPS = [
+  {
+    "category": "構造図",
+    "items": [
+      {
+        "id": "class",
+        "label": "クラス図",
+        "shapes": [
+          "class",
+          "interface",
+          "package",
+          "note"
+        ],
+        "partial": false
+      },
+      {
+        "id": "object",
+        "label": "オブジェクト図",
+        "shapes": [
+          "class",
+          "note"
+        ],
+        "partial": true
+      },
+      {
+        "id": "package",
+        "label": "パッケージ図",
+        "shapes": [
+          "package",
+          "class",
+          "note"
+        ],
+        "partial": false
+      },
+      {
+        "id": "component",
+        "label": "コンポーネント図",
+        "shapes": [
+          "component",
+          "interface",
+          "package",
+          "note"
+        ],
+        "partial": false
+      },
+      {
+        "id": "composite",
+        "label": "コンポジット構造図",
+        "shapes": [
+          "class",
+          "component",
+          "interface",
+          "note"
+        ],
+        "partial": true
+      },
+      {
+        "id": "deployment",
+        "label": "配置図",
+        "shapes": [
+          "component",
+          "package",
+          "note"
+        ],
+        "partial": true
+      },
+      {
+        "id": "profile",
+        "label": "プロファイル図",
+        "shapes": [
+          "class",
+          "package",
+          "note"
+        ],
+        "partial": true
+      }
+    ]
+  },
+  {
+    "category": "振る舞い図",
+    "items": [
+      {
+        "id": "usecase",
+        "label": "ユースケース図",
+        "shapes": [
+          "actor",
+          "usecase",
+          "package",
+          "note"
+        ],
+        "partial": false
+      },
+      {
+        "id": "activity",
+        "label": "アクティビティ図",
+        "shapes": [
+          "start",
+          "end",
+          "action",
+          "decision",
+          "fork",
+          "note"
+        ],
+        "partial": false
+      },
+      {
+        "id": "state",
+        "label": "ステートマシン図",
+        "shapes": [
+          "start",
+          "end",
+          "state",
+          "decision",
+          "fork",
+          "note"
+        ],
+        "partial": true
+      }
+    ]
+  },
+  {
+    "category": "相互作用図（振る舞い図）",
+    "items": [
+      {
+        "id": "sequence",
+        "label": "シーケンス図",
+        "shapes": [
+          "actor",
+          "note"
+        ],
+        "partial": true
+      },
+      {
+        "id": "communication",
+        "label": "コミュニケーション図",
+        "shapes": [
+          "actor",
+          "class",
+          "note"
+        ],
+        "partial": true
+      },
+      {
+        "id": "timing",
+        "label": "タイミング図",
+        "shapes": [
+          "note"
+        ],
+        "partial": true
+      },
+      {
+        "id": "interaction",
+        "label": "相互作用概要図",
+        "shapes": [
+          "start",
+          "end",
+          "action",
+          "decision",
+          "fork",
+          "note"
+        ],
+        "partial": true
+      }
+    ]
+  },
+  {
+    "category": "その他",
+    "items": [
+      {
+        "id": "flowchart",
+        "label": "フローチャート",
+        "shapes": [
+          "terminal",
+          "process",
+          "decision",
+          "io",
+          "subprocess",
+          "note"
+        ],
+        "partial": false
+      }
+    ]
+  }
+];
 export const EDGES = {
   "association": "関連",
   "directed": "有向関連",
@@ -135,6 +341,9 @@ export function boundary(a,b) {
     t=1/Math.hypot(dx/rx,dy/ry);
   } else if (a.type==="decision") {
     t=1/(Math.abs(dx)/rx+Math.abs(dy)/ry);
+  } else if (a.type==="io") {
+    const slant=Math.min(20,a.w/4);
+    t=1/Math.max(Math.abs(dx+slant*dy/a.h)/((a.w-slant)/2),Math.abs(dy)/ry);
   } else {
     t=1/Math.max(Math.abs(dx)/rx,Math.abs(dy)/ry);
   }

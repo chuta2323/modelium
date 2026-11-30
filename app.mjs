@@ -6,10 +6,11 @@ const STORAGE_KEY = "modelium.document.v2";
 const LEGACY_STORAGE_KEY = "modelium.document.v1";
 const GRID_SIZE = 20;
 const HISTORY_LIMIT = 100;
+const HISTORY_CHAR_LIMIT = 16000000;
 const $ = id => document.getElementById(id);
 const canvas = $("canvas");
 let doc = createDocument();
-let deferredMigration = false;
+let deferredMigration = false, storageBlocked = false, lastSaved = null;
 let selection = new Set();
 let undo = [], redo = [];
 let source = null, gesture = null;
@@ -33,29 +34,45 @@ function svg(tag, attrs={}, content="") {
  * @return JSON.
  */
 function snapshot() { return JSON.stringify(doc); }
-/** @brief Store history before an edit.
+/** @brief Retain bounded history, including one large snapshot when necessary.
+ * @param [in,out] stack History stack.
+ * @param [in] state Serialized drawing.
+ */
+function pushHistory(stack,state) {
+  stack.push(state);
+  let chars=stack.reduce((total,value)=>total+value.length,0);
+  while (stack.length>1&&(stack.length>HISTORY_LIMIT||chars>HISTORY_CHAR_LIMIT)) { chars-=stack.shift().length; }
+}
+
+/** @brief Record only actual document changes.
  * @param [in] before Previous document snapshot.
  */
 function history(before) {
   if (before===snapshot()) return;
-  undo.push(before);
-  if (undo.length>HISTORY_LIMIT) { undo.shift(); }
+  pushHistory(undo,before);
   redo=[];
 }
-/** @brief Persist the current document and update action availability. */
+
+/** @brief Persist changed data without overwriting an unreadable autosave. */
 function persist() {
-  try {
-    if (deferredMigration&&snapshot()===JSON.stringify(createDocument())) {
-      $("status").textContent="旧図面は保持済み・未移行";
-    } else {
-      localStorage.setItem(STORAGE_KEY,snapshot());
-      deferredMigration=false;
-      $("status").textContent="ブラウザ内保存済み";
+  const state=snapshot(),status=$("status");
+  if (storageBlocked) {
+    status.textContent="旧自動保存を保護中：JSON保存してください";
+    status.classList.add("error");
+  } else {
+    try {
+      if (deferredMigration&&state===JSON.stringify(createDocument())) {
+        status.textContent="旧図面は保持済み・未移行";
+      } else {
+        if (state!==lastSaved) { localStorage.setItem(STORAGE_KEY,state);lastSaved=state; }
+        deferredMigration=false;
+        status.textContent="ブラウザ内保存済み";
+      }
+      status.classList.remove("error");
+    } catch {
+      status.textContent="自動保存不可：JSON保存してください";
+      status.classList.add("error");
     }
-    $("status").classList.remove("error");
-  } catch {
-    $("status").textContent="自動保存不可：JSON保存してください";
-    $("status").classList.add("error");
   }
   $("undo").disabled=!undo.length;
   $("redo").disabled=!redo.length;
@@ -77,7 +94,7 @@ function edit(change) {
  */
 function restore(from,to) {
   if (!from.length) return;
-  to.push(snapshot());
+  pushHistory(to,snapshot());
   doc=JSON.parse(from.pop());
   selection.clear();clearConnectionState();
   refresh();
@@ -428,7 +445,7 @@ function properties() {
     input.value=item[key]??"";
     input.dataset.property=key;
     if (!options) { input.maxLength=key==="attributes"||key==="operations"?4000:key.endsWith("Label")?100:1000; }
-    input.addEventListener("change",()=>{edit(()=>{item[key]=input.value;});});
+    input.addEventListener("change",()=>{const before=snapshot();item[key]=input.value;history(before);render();persist();});
     label.append(input);box.append(label);
   };
   if (n) {
@@ -465,7 +482,8 @@ function grid(value) { return Math.round(value/GRID_SIZE)*GRID_SIZE; }
  */
 function addNode(type,pos) {
   if (!Object.hasOwn(SHAPES,type)) return;
-  const [name,w,h]=SHAPES[type],id=crypto.randomUUID();
+  const [name,width,height]=SHAPES[type],id=crypto.randomUUID();
+  const w=Math.max(20,grid(width)),h=Math.max(20,grid(height));
   if (doc.nodes.length>=3000) { alert("図形数の上限です。");return; }
   edit(()=>{
     doc.nodes.push({id,type,x:grid(pos.x-w/2),y:grid(pos.y-h/2),w,h,label:["start","end","fork"].includes(type)?"":name,attributes:"",operations:""});
@@ -513,8 +531,9 @@ function duplicate() {
   edit(()=>{
     p.nodes.push(...selected.map(n=>({...n,id:map.get(n.id),x:n.x+GRID_SIZE,y:n.y+GRID_SIZE})));
     const offset=q=>({x:q.x+GRID_SIZE,y:q.y+GRID_SIZE});
-    p.edges.push(...links.map(e=>({...e,id:crypto.randomUUID(),from:map.get(e.from)??null,to:map.get(e.to)??null,points:(e.points??[]).map(offset),...(e.start?{start:offset(e.start)}:{}),...(e.end?{end:offset(e.end)}:{})})));
-    selection=new Set([...map.values(),...p.edges.slice(p.edges.length-links.length).filter(e=>links.length&&e.from===null&&e.to===null).map(e=>e.id)]);
+    const copies=links.map(e=>({...e,id:crypto.randomUUID(),from:map.get(e.from)??null,to:map.get(e.to)??null,points:(e.points??[]).map(offset),...(e.start?{start:offset(e.start)}:{}),...(e.end?{end:offset(e.end)}:{})}));
+    p.edges.push(...copies);
+    selection=new Set([...map.values(),...copies.filter(e=>e.from===null&&e.to===null).map(e=>e.id)]);
   });
 }
 /** @brief Download an application-generated file.
@@ -671,10 +690,10 @@ function initPalette() {
 }
 
 definitions();
-initPalette();
 for (const [value,name] of Object.entries(EDGES)) {
   const o=document.createElement("option");o.value=value;o.textContent=name;$("edgeType").append(o);
 }
+initPalette();
 canvas.addEventListener("dragover",e=>e.preventDefault());
 canvas.addEventListener("drop",e=>{
   e.preventDefault();
@@ -875,9 +894,10 @@ function readDrawing(data,local=false) {
 
 $("new").onclick=()=>{
   if (!confirm("新しいドキュメントを作成しますか？ 必要な場合は先にJSONを保存してください。")) return;
+  storageBlocked=false;deferredMigration=false;
   edit(()=>{doc=createDocument();selection.clear();clearConnectionState();view={x:0,y:0,scale:1};});
 };
-$("save").onclick=()=>download("modelium.json","application/json",JSON.stringify(doc,null,2));
+$("save").onclick=()=>{finishInlineEdit(true);download("modelium.json","application/json",JSON.stringify(doc,null,2));};
 $("export").onclick=exportSvg;
 $("copyPng").onclick=copyPng;
 $("open").onclick=()=>$("file").click();
@@ -889,6 +909,7 @@ $("file").onchange=async e=>{
     const next=readDrawing(JSON.parse(await file.text()));
     if (!next) return;
     if (!confirm("現在のドキュメントを読み込んだファイルに置き換えますか？")) return;
+    storageBlocked=false;deferredMigration=false;
     edit(()=>{doc=next;selection.clear();clearConnectionState();view={x:0,y:0,scale:1};});
   } catch (error) { alert("読み込み失敗: "+error.message); }
 };
@@ -912,7 +933,7 @@ document.addEventListener("keydown",e=>{
 try {
   const saved=localStorage.getItem(STORAGE_KEY);
   if (saved) {
-    doc=normalizeDocument(JSON.parse(saved));
+    doc=normalizeDocument(JSON.parse(saved));lastSaved=saved;
   } else {
     const legacy=localStorage.getItem(LEGACY_STORAGE_KEY);
     if (legacy) {
@@ -921,6 +942,6 @@ try {
       if (migrated) { doc=migrated;deferredMigration=false; }
     }
   }
-} catch (error) { alert("自動保存の読み込みに失敗しました: "+error.message); }
+} catch (error) { storageBlocked=true;alert("自動保存の読み込みに失敗しました。元のデータは上書きしません。必要ならJSON保存してください。\n"+error.message); }
 if (matchMedia("(max-width:760px)").matches) { setSidebarVisible(false); }
 refresh();

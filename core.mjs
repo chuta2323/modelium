@@ -290,63 +290,51 @@ export function createDocument() {
   return {version:2,nodes:[],edges:[]};
 }
 
-/** @brief Validate and normalize untrusted JSON without retaining unknown properties.
- * @param [in] data Parsed JSON data.
- * @return Valid editable document.
- */
-function normalizeLegacyDocument(data) {
-  if (!data || data.version!==1 || !Array.isArray(data.pages) || !data.pages.length || data.pages.length>100) throw new Error("未対応または不正なファイル形式です。");
-  const string = (value, max) => typeof value==="string" ? value.slice(0,max) : "";
-  const pages = data.pages.map(p => {
-    if (!p || !Array.isArray(p.nodes) || !Array.isArray(p.edges) || p.nodes.length>3000 || p.edges.length>6000) throw new Error("図面の形式が不正です。");
-    const ids=new Set();
-    const nodes=p.nodes.map(n=>{
-      if (!n || typeof n.id!=="string" || !n.id || ids.has(n.id) || !Object.hasOwn(SHAPES,n.type) || ![n.x,n.y,n.w,n.h].every(v=>Number.isFinite(v)&&Math.abs(v)<=1000000) || n.w<20 || n.h<20) throw new Error("図形の形式が不正です。");
-      ids.add(n.id);
-      return {id:n.id,type:n.type,x:n.x,y:n.y,w:n.w,h:n.h,label:string(n.label,1000),attributes:string(n.attributes,4000),operations:string(n.operations,4000)};
-    });
-    const nodeIds=new Set(ids);
-    const edges=p.edges.map(e=>{
-      if (!e || typeof e.id!=="string" || !e.id || ids.has(e.id) || (e.from!==null&&!nodeIds.has(e.from)) || (e.to!==null&&!nodeIds.has(e.to)) || !Object.hasOwn(EDGES,e.type)) throw new Error("接続線の形式が不正です。");
-      ids.add(e.id);
-      const result={id:e.id,from:e.from,to:e.to,type:e.type,label:string(e.label,1000),fromLabel:string(e.fromLabel,100),toLabel:string(e.toLabel,100)};
-      if (e.from===null) { result.start=copyPoint(e.start); }
-      if (e.to===null) { result.end=copyPoint(e.end); }
-      for (const [side,key] of [["from","fromPort"],["to","toPort"]]) {
-        if (e[key]!==undefined) {
-          const n=nodes.find(n=>n.id===e[side]);
-          if (!getPort(n,e[key])) throw Error("接続ポートが不正です。");
-          result[key]=e[key];
-        }
-      }
-      if (e.labelOffsets!==undefined) {
-        if (!e.labelOffsets||typeof e.labelOffsets!=="object"||Array.isArray(e.labelOffsets)) throw Error("ラベル位置が不正です。");
-        result.labelOffsets={};
-        for (const key of ["label","fromLabel","toLabel"]) {
-          if (Object.hasOwn(e.labelOffsets,key)) { result.labelOffsets[key]=copyPoint(e.labelOffsets[key]); }
-        }
-      }
-      if (e.route!==undefined&&!(["straight","orthogonal"].includes(e.route))) throw Error("接続線の経路設定が不正です。");
-      if (e.route!==undefined) { result.route=e.route; }
-      if (e.points!==undefined) {
-        if (!Array.isArray(e.points)||e.points.length>200) throw Error("接続線の中継点が不正です。");
-        result.points=e.points.map(copyPoint);
-      }
-      return result;
-    });
-    return {name:string(p.name,100)||"図面",nodes,edges};
-  });
-  return {version:1,pages,active:Number.isInteger(data.active)&&data.active>=0&&data.active<pages.length?data.active:0};
-}
-
-/** @brief Validate a single drawing document.
+/** @brief Validate a single untrusted drawing without retaining unknown properties.
  * @param [in] data Parsed document.
  * @return Normalized drawing.
  */
 export function normalizeDocument(data) {
-  if (!data||data.version!==2) throw new Error("未対応または不正なファイル形式です。");
-  const p=normalizeLegacyDocument({version:1,pages:[data]}).pages[0];
-  return {version:2,nodes:p.nodes,edges:p.edges};
+  if (!data||data.version!==2) throw Error("未対応または不正なファイル形式です。");
+  const string=(value,max)=>typeof value==="string"?value.slice(0,max):"";
+  const p=data;
+  if (!p || !Array.isArray(p.nodes) || !Array.isArray(p.edges) || p.nodes.length>3000 || p.edges.length>6000) throw new Error("図面の形式が不正です。");
+  const ids=new Set();
+  const nodes=p.nodes.map(n=>{
+    if (!n || typeof n.id!=="string" || !n.id || ids.has(n.id) || !Object.hasOwn(SHAPES,n.type) || ![n.x,n.y,n.w,n.h].every(v=>Number.isFinite(v)&&Math.abs(v)<=1000000) || n.w<20 || n.h<20) throw new Error("図形の形式が不正です。");
+    ids.add(n.id);
+    return {id:n.id,type:n.type,x:n.x,y:n.y,w:n.w,h:n.h,label:string(n.label,1000),attributes:string(n.attributes,4000),operations:string(n.operations,4000)};
+  });
+  const nodeById=new Map(nodes.map(n=>[n.id,n]));
+  const edges=p.edges.map(e=>{
+    if (!e || typeof e.id!=="string" || !e.id || ids.has(e.id) || (e.from!==null&&!nodeById.has(e.from)) || (e.to!==null&&!nodeById.has(e.to)) || !Object.hasOwn(EDGES,e.type)) throw new Error("接続線の形式が不正です。");
+    ids.add(e.id);
+    const result={id:e.id,from:e.from,to:e.to,type:e.type,label:string(e.label,1000),fromLabel:string(e.fromLabel,100),toLabel:string(e.toLabel,100)};
+    if (e.from===null) { result.start=copyPoint(e.start); }
+    if (e.to===null) { result.end=copyPoint(e.end); }
+    for (const [side,key] of [["from","fromPort"],["to","toPort"]]) {
+      if (e[key]!==undefined) {
+        const n=nodeById.get(e[side]);
+        if (!getPort(n,e[key])) throw Error("接続ポートが不正です。");
+        result[key]=e[key];
+      }
+    }
+    if (e.labelOffsets!==undefined) {
+      if (!e.labelOffsets||typeof e.labelOffsets!=="object"||Array.isArray(e.labelOffsets)) throw Error("ラベル位置が不正です。");
+      result.labelOffsets={};
+      for (const key of ["label","fromLabel","toLabel"]) {
+        if (Object.hasOwn(e.labelOffsets,key)) { result.labelOffsets[key]=copyPoint(e.labelOffsets[key]); }
+      }
+    }
+    if (e.route!==undefined&&!(["straight","orthogonal"].includes(e.route))) throw Error("接続線の経路設定が不正です。");
+    if (e.route!==undefined) { result.route=e.route; }
+    if (e.points!==undefined) {
+      if (!Array.isArray(e.points)||e.points.length>200) throw Error("接続線の中継点が不正です。");
+      result.points=e.points.map(copyPoint);
+    }
+    return result;
+  });
+  return {version:2,nodes,edges};
 }
 
 /** @brief Extract one drawing from a version-1 file without modifying it.
@@ -572,11 +560,9 @@ export function edgePath(e,nodes) {
       bends.push(sH?{x:end.x,y:start.y}:{x:start.x,y:end.y});
     }
     bends.push({x:end.x,y:end.y});
-    // For legacy automatic ends, the adjacent point must lie outside the node.
-    if (a&&!ap) { bends.shift(); }
-    if (b&&!bp) { bends.pop(); }
-    if (!a&&!ap) { bends.shift(); }
-    if (!b&&!bp) { bends.pop(); }
+    // Only fixed ports have explicit outward escape segments.
+    if (!ap) { bends.shift(); }
+    if (!bp) { bends.pop(); }
   } else if (!bends.length&&e.route==="orthogonal"&&ac.x!==bc.x&&ac.y!==bc.y) {
     if (Math.abs(bc.x-ac.x)>Math.abs(bc.y-ac.y)) {
       const x=(ac.x+bc.x)/2;
@@ -588,7 +574,11 @@ export function edgePath(e,nodes) {
   }
   const first=ap??(a?boundary(a,target(bends[0]??bc)):ac);
   const last=bp??(b?boundary(b,target(bends[bends.length-1]??ac)):bc);
-  return [first,...bends,last].map(p=>({x:p.x,y:p.y}));
+  const path=[first,...bends,last].map(p=>({x:p.x,y:p.y}));
+  if (e.points?.length) return path;
+  // Automatic routes may contain duplicate corners; keep manual indices stable.
+  const compact=path.filter((p,i)=>!i||p.x!==path[i-1].x||p.y!==path[i-1].y);
+  return compact.length>1?compact:path.slice(0,2);
 }
 
 /** @brief Locate a label along a polyline by distance.

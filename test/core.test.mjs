@@ -1,7 +1,7 @@
 /** @file core.test.mjs @brief Regression tests for schema and geometry. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,importLegacyDrawing,deleteItems,boundary,nodeTextField,nodeTextBounds,edgePath,pointOnPath,nodePorts,getPort,nearestPort,edgeLabelPosition} from "../core.mjs";
+import {SHAPES,PALETTE_GROUPS,createDocument,normalizeDocument,importLegacyDrawing,deleteItems,boundary,nodeTextField,nodeTextBounds,edgePath,pointOnPath,nodePorts,getPort,nearestPort,edgeLabelPosition,rasterSize} from "../core.mjs";
 
 const fixture=()=>({version:2,nodes:[{id:"a",type:"class",x:0,y:0,w:100,h:100},{id:"b",type:"usecase",x:200,y:0,w:100,h:100}],edges:[{id:"e",from:"a",to:"b",type:"association"}]});
 test("empty document round trips",()=>assert.deepEqual(normalizeDocument(createDocument()),createDocument()));
@@ -39,3 +39,5 @@ test("edge labels retain independent relative offsets",()=>{const points=[{x:0,y
 test("label offsets round trip and reject invalid positions",()=>{const d=fixture();d.edges[0].labelOffsets={label:{x:20,y:-40},toLabel:{x:0,y:20}};assert.deepEqual(normalizeDocument(d).edges[0].labelOffsets,d.edges[0].labelOffsets);d.edges[0].labelOffsets.label.x=Infinity;assert.throws(()=>normalizeDocument(d));});
 
 test("fractional label offsets survive normalization and placement",()=>{const d=fixture();d.edges[0].labelOffsets={label:{x:3.25,y:-7.5},fromLabel:{x:-1.5,y:2.75}};const e=normalizeDocument(d).edges[0];assert.deepEqual(e.labelOffsets,d.edges[0].labelOffsets);assert.deepEqual(edgeLabelPosition(e,"label",[{x:0,y:0},{x:100,y:0}]),{x:53.25,y:-15.5});});
+
+test("PNG raster size doubles normal drawings and limits large ones",()=>{assert.deepEqual(rasterSize(640,480),{width:1280,height:960});const big=rasterSize(10000,10000);assert.ok(big.width*big.height<=16000000);const wide=rasterSize(100000,2);assert.ok(wide.width<=8192&&wide.height>=1);assert.throws(()=>rasterSize(0,100));});

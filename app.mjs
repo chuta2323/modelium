@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds, edgePath, pointOnPath, nodePorts, nearestPort, getPort, edgeLabelPosition} from "./core.mjs";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, boundary, nodeTextField, nodeTextBounds, edgePath, pointOnPath, nodePorts, nearestPort, getPort, edgeLabelPosition, rasterSize} from "./core.mjs";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";
@@ -526,14 +526,22 @@ function download(name,type,content) {
   const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement("a");
   a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-/** @brief Export the active page as SVG without editor overlays. */
-function exportSvg() {
+/** @brief Build one clean SVG drawing shared by SVG export and PNG copy.
+ * @return Serialized SVG and its document-space dimensions.
+ */
+function buildExport() {
   const p=doc;
-  if (!p.nodes.length&&!p.edges.length) { alert("出力する図形がありません。");return; }
+  if (!p.nodes.length&&!p.edges.length) throw Error("出力する図形がありません。");
   const nodes=new Map(p.nodes.map(n=>[n.id,n]));
   let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
   const include=q=>{left=Math.min(left,q.x);top=Math.min(top,q.y);right=Math.max(right,q.x);bottom=Math.max(bottom,q.y);};
   for (const n of p.nodes) { include(n);include({x:n.x+n.w,y:n.y+n.h}); }
+  for (const element of $("nodes").children) {
+    const n=nodes.get(element.dataset.id);
+    if (!n) continue;
+    const box=element.getBBox();
+    include({x:n.x+box.x,y:n.y+box.y});include({x:n.x+box.x+box.width,y:n.y+box.y+box.height});
+  }
   for (const e of p.edges) { for (const q of edgePath(e,nodes)) { include(q); } }
   for (const label of $("edgeLabels").querySelectorAll("text")) {
     const box=label.getBBox();
@@ -547,7 +555,70 @@ function exportSvg() {
   for (const e of p.edges) { out.append(edgeGraphic(e,map,false)); }
   for (const n of p.nodes) { const g=graphic(n);g.setAttribute("transform","translate("+n.x+" "+n.y+")");out.append(g); }
   for (const e of p.edges) { if (e.label||e.fromLabel||e.toLabel) { out.append(edgeLabels(e,map,false)); } }
-  download("modelium.svg","image/svg+xml",new XMLSerializer().serializeToString(out));
+  return {source:new XMLSerializer().serializeToString(out),width:w,height:h};
+}
+
+/** @brief Save the clean drawing as an SVG file. */
+function exportSvg() {
+  try {
+    finishInlineEdit(true);
+    const image=buildExport();
+    download("modelium.svg","image/svg+xml",image.source);
+  } catch (error) { alert(error.message); }
+}
+
+/** @brief Rasterize the clean SVG as a PNG blob.
+ * @param [in] drawing Serialized SVG and dimensions.
+ * @return Promise resolving to the PNG blob.
+ */
+async function drawingPng(drawing) {
+  const size=rasterSize(drawing.width,drawing.height);
+  const url=URL.createObjectURL(new Blob([drawing.source],{type:"image/svg+xml;charset=utf-8"}));
+  try {
+    const image=new Image();
+    await new Promise((resolve,reject)=>{
+      image.onload=resolve;
+      image.onerror=()=>reject(Error("図面の画像化に失敗しました。"));
+      image.src=url;
+    });
+    const output=document.createElement("canvas");
+    output.width=size.width;output.height=size.height;
+    const context=output.getContext("2d");
+    if (!context) throw Error("画像の描画に失敗しました。");
+    context.fillStyle="#fff";context.fillRect(0,0,size.width,size.height);
+    context.drawImage(image,0,0,size.width,size.height);
+    return await new Promise((resolve,reject)=>output.toBlob(blob=>{
+      if (blob) { resolve(blob); }
+      else { reject(Error("PNGの生成に失敗しました。")); }
+    },"image/png"));
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/** @brief Copy the entire diagram as a PNG image using the browser clipboard. */
+async function copyPng() {
+  const button=$("copyPng"),message=$("copyStatus");
+  if (button.disabled) return;
+  button.disabled=true;
+  message.textContent="";
+  let png=null;
+  try {
+    finishInlineEdit(true);
+    const drawing=buildExport();
+    if (!navigator.clipboard?.write||typeof ClipboardItem!=="function"||(ClipboardItem.supports&&!ClipboardItem.supports("image/png"))) {
+      throw Error("このブラウザではPNGのクリップボードコピーに対応していません。");
+    }
+    // Initiate the clipboard write during the original user activation.
+    // The item accepts a promise so rasterization may finish asynchronously.
+    png=drawingPng(drawing);
+    png.catch(()=>{});
+    await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
+    message.textContent="PNGをコピーしました";
+  } catch (error) {
+    message.textContent="PNGコピーに失敗しました";
+    alert("PNGコピー失敗: "+(error?.message||"クリップボードへの書き込みを許可してください。"));
+  } finally {
+    button.disabled=false;
+  }
 }
 
 /** @brief Add a free connector centered at a canvas position.
@@ -808,6 +879,7 @@ $("new").onclick=()=>{
 };
 $("save").onclick=()=>download("modelium.json","application/json",JSON.stringify(doc,null,2));
 $("export").onclick=exportSvg;
+$("copyPng").onclick=copyPng;
 $("open").onclick=()=>$("file").click();
 $("file").onchange=async e=>{
   const file=e.target.files[0];e.target.value="";
@@ -826,6 +898,7 @@ document.addEventListener("keydown",e=>{
   if (mod&&key==="z") { e.preventDefault();restore(e.shiftKey?redo:undo,e.shiftKey?undo:redo); }
   else if (mod&&key==="y") { e.preventDefault();restore(redo,undo); }
   else if (mod&&key==="d") { e.preventDefault();duplicate(); }
+  else if (mod&&e.shiftKey&&key==="c") { e.preventDefault();copyPng(); }
   else if (mod&&key==="s") { e.preventDefault();$("save").click(); }
   else if (mod&&key==="a") { e.preventDefault();selection=new Set([...doc.nodes,...doc.edges].map(n=>n.id));render();properties(); }
   else if (key==="f2"&&selection.size===1) {

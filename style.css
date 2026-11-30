@@ -86,3 +86,7 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
 
 /* Connector labels can be selected and dragged independently of the route. */
 .edge-label{cursor:move;pointer-events:all}
+
+/* Clipboard feedback remains separate from document autosave state. */
+#copyStatus{font-size:11px;color:var(--signal);white-space:normal}
+#copyStatus:empty{display:none}

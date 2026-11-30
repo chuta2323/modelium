@@ -621,3 +621,14 @@ export function edgeLabelPosition(edge,key,points) {
   const p=pointOnPath(points,ratio),offset=edge.labelOffsets?.[key];
   return {x:p.x+(offset?.x??0),y:p.y-8+(offset?.y??0)};
 }
+
+/** @brief Choose a high-resolution raster size within browser memory limits.
+ * @param [in] width SVG width.
+ * @param [in] height SVG height.
+ * @return Raster dimensions.
+ */
+export function rasterSize(width,height) {
+  if (![width,height].every(v=>Number.isFinite(v)&&v>0)) throw Error("画像サイズが不正です。");
+  const scale=Math.min(2,8192/width,8192/height,Math.sqrt(16000000/(width*height)));
+  return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale))};
+}

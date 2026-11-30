@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs?v=1.0.0";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs?v=1.1.0";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";
@@ -1041,3 +1041,10 @@ try {
 } catch (error) { storageBlocked=true;alert("自動保存の読み込みに失敗しました。元のデータは上書きしません。必要ならJSON保存してください。\n"+error.message); }
 if (matchMedia("(max-width:760px)").matches) { setSidebarVisible(false); }
 refresh();
+
+/** @brief Register offline support without blocking ordinary browser use. */
+function registerOfflineSupport() {
+  if (!("serviceWorker" in navigator)||!window.isSecureContext) return;
+  navigator.serviceWorker.register("./sw.js",{scope:"./",updateViaCache:"none"}).catch(error=>console.warn("Offline support:",error));
+}
+registerOfflineSupport();

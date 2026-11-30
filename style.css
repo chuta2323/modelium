@@ -77,8 +77,8 @@ header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2p
 
 /* Single, switchable sidebar and direct canvas manipulation. */
 .sidebar-tabs{display:flex;gap:4px;margin-bottom:14px}
-.sidebar-tabs button{display:flex;align-items:center;justify-content:center;gap:5px;flex:1;padding:5px 3px;font-size:12px;background:var(--field);min-width:0}
-.sidebar-tabs .icon{width:18px;height:18px;flex:none}
+.sidebar-tabs button{display:flex;align-items:center;justify-content:center;flex:1;padding:5px;background:var(--field);min-width:0}
+.sidebar-tabs .icon{width:21px;height:21px;flex:none}
 .sidebar-tabs button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
 #canvas{cursor:grab}
 #canvas:active{cursor:grabbing}

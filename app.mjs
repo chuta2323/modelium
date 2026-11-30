@@ -48,8 +48,10 @@ function persist() {
   try {
     localStorage.setItem(STORAGE_KEY,snapshot());
     $("status").textContent="ブラウザ内保存済み";
+    $("status").classList.remove("error");
   } catch {
     $("status").textContent="自動保存不可：JSON保存してください";
+    $("status").classList.add("error");
   }
   $("undo").disabled=!undo.length;
   $("redo").disabled=!redo.length;
@@ -227,7 +229,7 @@ function tabs() {
   $("removePage").disabled=doc.pages.length===1;
 }
 /** @brief Refresh all UI after a document change. */
-function refresh() { render();properties();tabs();persist(); }
+function refresh() { render();properties();tabs();syncPanelButtons();persist(); }
 /** @brief Convert screen coordinates to document coordinates.
  * @param [in] e Pointer event.
  * @return Document point.
@@ -253,7 +255,7 @@ function addNode(type,pos) {
     page().nodes.push({id,type,x:grid(pos.x-w/2),y:grid(pos.y-h/2),w,h,label:["start","end","fork"].includes(type)?"":name,attributes:"",operations:""});
     selection=new Set([id]);source=null;
   });
-  if (matchMedia("(max-width:760px)").matches) { $("palettePanel").hidden=true; }
+  if (matchMedia("(max-width:760px)").matches) { setPanelVisible("palettePanel",false); }
 }
 /** @brief Connect two distinct nodes.
  * @param [in] from Source identifier.
@@ -271,7 +273,7 @@ function connect(from,to) {
 function setMode(next) {
   mode=next;source=null;
   for (const key of ["select","connect","pan"]) { $(key).setAttribute("aria-pressed",String(key===next)); }
-  $("hint").textContent=next==="connect"?"接続元と接続先を順に選択":next==="pan"?"ドラッグでキャンバスを移動":"ドラッグで移動・Shiftで複数選択・右側の丸から接続";
+  $("hint").textContent=next==="connect"?"接続元と接続先を順に選択":next==="pan"?"ドラッグでキャンバスを移動":"";
   render();
 }
 /** @brief Zoom about a viewport coordinate.
@@ -323,10 +325,10 @@ function renderPalette() {
   const selected=PALETTE_GROUPS.flatMap(group=>group.items).find(item=>item.id===$("paletteType").value);
   const types=selected?selected.shapes:Object.keys(SHAPES);
   $("palette").replaceChildren();
-  $("paletteNotice").textContent=selected?.partial?"共通図形のみ。専用図形・操作は順次対応予定。":"必要な図形セットへ自由に切り替えできます。";
+  $("paletteNotice").textContent=selected?.partial?"専用図形・操作は順次対応予定。":"";
   for (const type of types) {
     const [name,w,h]=SHAPES[type];
-    const button=document.createElement("button");button.draggable=true;
+    const button=document.createElement("button");button.draggable=true;button.title=name;button.setAttribute("aria-label",name);
     const icon=svg("svg",{viewBox:"-5 -5 "+(w+10)+" "+(h+10),"aria-hidden":"true"});
     icon.append(graphic({type,w,h,label:"",attributes:"",operations:""}));
     button.append(icon,document.createTextNode(name));
@@ -415,7 +417,7 @@ canvas.addEventListener("pointercancel",()=>{
 canvas.addEventListener("dblclick",e=>{
   const id=e.target.closest("[data-id]")?.dataset.id,n=page().nodes.find(n=>n.id===id);
   if (!n) return;
-  selection=new Set([id]);$("propertiesPanel").hidden=false;render();properties();$("properties").querySelector("input,textarea")?.focus();
+  selection=new Set([id]);setPanelVisible("propertiesPanel",true);render();properties();$("properties").querySelector("input,textarea")?.focus();
 });
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
@@ -432,8 +434,27 @@ $("duplicate").onclick=duplicate;
 $("minus").onclick=()=>zoom(view.scale/1.25);
 $("plus").onclick=()=>zoom(view.scale*1.25);
 $("zoom").onclick=()=>{view={x:0,y:0,scale:1};render();};
+/** @brief Synchronize panel button state with actual visibility. */
+function syncPanelButtons() {
+  for (const [id,panel] of [["paletteToggle","palettePanel"],["propertiesToggle","propertiesPanel"]]) {
+    $(id).setAttribute("aria-pressed",String(!$(panel).hidden));
+  }
+}
+
+/** @brief Set panel visibility, avoiding overlapping drawers on narrow screens.
+ * @param [in] panel Panel element ID.
+ * @param [in] visible Requested visibility.
+ */
+function setPanelVisible(panel,visible) {
+  if (visible&&matchMedia("(max-width:760px)").matches) {
+    $(panel==="palettePanel"?"propertiesPanel":"palettePanel").hidden=true;
+  }
+  $(panel).hidden=!visible;
+  syncPanelButtons();
+}
+
 for (const [id,panel] of [["paletteToggle","palettePanel"],["propertiesToggle","propertiesPanel"]]) {
-  $(id).onclick=()=>{$(panel).hidden=!$(panel).hidden;};
+  $(id).onclick=()=>setPanelVisible(panel,$(panel).hidden);
 }
 $("new").onclick=()=>{
   if (!confirm("新しいドキュメントを作成しますか？ 必要な場合は先にJSONを保存してください。")) return;

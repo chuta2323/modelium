@@ -1,6 +1,8 @@
 # modelium.
 
-Where ideas take shape. — ブラウザで動くソフトウェア設計用ダイアグラムエディタ。
+**構想が、形になる。**
+
+ブラウザで動くソフトウェア設計用ダイアグラムエディタ。
 
 ## 起動
 静的HTTPサーバーでリポジトリのルートを配信してください。例：Python 3 の `python -m http.server 8000` を実行し、`http://localhost:8000` を開く。GitHub Pagesでも配信可能です。ES Modulesを使用するためHTMLの直接ダブルクリックは対象外です。

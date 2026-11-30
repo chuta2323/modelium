@@ -653,9 +653,8 @@ canvas.addEventListener("pointerdown",e=>{
     } else if (labelKey&&!e.shiftKey&&selection.has(id)) {
       const edge=doc.edges.find(item=>item.id===id);
       if (edge) {
-        const points=edgePath(edge,new Map(doc.nodes.map(n=>[n.id,n])));
-        const origin=edgeLabelPosition(edge,labelKey,points),offset=edge.labelOffsets?.[labelKey]??{x:0,y:0};
-        gesture={type:"labelMove",id,key:labelKey,start:p,origin,offset:{...offset},before:snapshot(),moved:false};
+        const offset=edge.labelOffsets?.[labelKey]??{x:0,y:0};
+        gesture={type:"labelMove",id,key:labelKey,start:p,offset:{...offset},before:snapshot(),moved:false};
       }
     }
   } else {
@@ -679,8 +678,9 @@ canvas.addEventListener("pointermove",e=>{
     const dx=p.x-g.start.x,dy=p.y-g.start.y;
     if (!g.moved&&Math.hypot(dx,dy)*view.scale<6) return;
     g.moved=true;tapStart=null;lastTap=null;
-    const edge=doc.edges.find(item=>item.id===g.id),q=snapPoint({x:g.origin.x+dx,y:g.origin.y+dy});
-    edge.labelOffsets={...edge.labelOffsets,[g.key]:{x:g.offset.x+q.x-g.origin.x,y:g.offset.y+q.y-g.origin.y}};
+    const edge=doc.edges.find(item=>item.id===g.id);
+    // Independent text follows the pointer without grid quantization.
+    edge.labelOffsets={...edge.labelOffsets,[g.key]:{x:g.offset.x+dx,y:g.offset.y+dy}};
   }
   else if (g.type==="edgeHandle") {
     if (!g.moved&&Math.hypot(p.x-g.start.x,p.y-g.start.y)*view.scale<3) return;

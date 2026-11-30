@@ -1,7 +1,7 @@
 /** @file sw.js @brief Versioned offline application shell for modelium. */
 const CACHE_PREFIX="modelium-shell-";
-const CACHE_NAME=CACHE_PREFIX+"1.1.0";
-const SHELL_FILES=["./index.html","./style.css?v=1.1.0","./app.mjs?v=1.1.0","./core.mjs?v=1.1.0","./manifest.webmanifest","./icons/icon-192.png","./icons/icon-512.png"];
+const CACHE_NAME=CACHE_PREFIX+"1.1.1";
+const SHELL_FILES=["./index.html","./style.css?v=1.1.1","./app.mjs?v=1.1.1","./core.mjs?v=1.1.1","./manifest.webmanifest","./icons/icon-192.png?v=1.1.1","./icons/icon-512.png?v=1.1.1"];
 const INDEX_URL=new URL("./index.html",self.registration.scope).href;
 const SHELL_URLS=new Set(SHELL_FILES.map(path=>new URL(path,self.registration.scope).href));
 

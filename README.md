@@ -7,7 +7,7 @@ UMLやフローチャートを直感的に作成できるWebエディタ。
 
 **[modelium. を開く](https://chuta2323.github.io/modelium/)**
 
-Ver.1.1.0
+Ver.1.1.1
 
 ## 主な機能
 

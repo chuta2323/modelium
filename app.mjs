@@ -1,5 +1,5 @@
 /** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
-import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs?v=1.1.0";
+import {SHAPES, PALETTE_GROUPS, EDGES, createDocument, normalizeDocument, importLegacyDrawing, deleteItems, nodeTextField, nodeTextBounds, edgePath, nodePorts, nearestPort, edgeLabelPosition, rasterSize} from "./core.mjs?v=1.1.1";
 
 const NS = "http://www.w3.org/2000/svg";
 const STORAGE_KEY = "modelium.document.v2";

@@ -1,0 +1,142 @@
+/** @file core.mjs @brief Document schema and geometry for modelium. */
+export const SHAPES = {
+  "class": [
+    "クラス",
+    190,
+    120
+  ],
+  "interface": [
+    "インターフェース",
+    190,
+    135
+  ],
+  "actor": [
+    "アクター",
+    90,
+    115
+  ],
+  "usecase": [
+    "ユースケース",
+    160,
+    72
+  ],
+  "action": [
+    "アクション",
+    160,
+    64
+  ],
+  "decision": [
+    "分岐",
+    110,
+    90
+  ],
+  "start": [
+    "開始",
+    36,
+    36
+  ],
+  "end": [
+    "終了",
+    36,
+    36
+  ],
+  "state": [
+    "状態",
+    160,
+    68
+  ],
+  "package": [
+    "パッケージ",
+    190,
+    100
+  ],
+  "component": [
+    "コンポーネント",
+    190,
+    90
+  ],
+  "note": [
+    "注記",
+    160,
+    100
+  ],
+  "fork": [
+    "フォーク / ジョイン",
+    140,
+    20
+  ]
+};
+export const EDGES = {
+  "association": "関連",
+  "directed": "有向関連",
+  "dependency": "依存",
+  "generalization": "汎化",
+  "realization": "実現",
+  "aggregation": "集約",
+  "composition": "合成",
+  "flow": "フロー"
+};
+
+/** @brief Create a blank document.
+ * @return Editable document.
+ */
+export function createDocument() {
+  return {version:1, pages:[{name:"図面 1",nodes:[],edges:[]}],active:0};
+}
+
+/** @brief Validate and normalize untrusted JSON without retaining unknown properties.
+ * @param [in] data Parsed JSON data.
+ * @return Valid editable document.
+ */
+export function normalizeDocument(data) {
+  if (!data || data.version!==1 || !Array.isArray(data.pages) || !data.pages.length || data.pages.length>100) throw new Error("未対応または不正なファイル形式です。");
+  const string = (value, max) => typeof value==="string" ? value.slice(0,max) : "";
+  const pages = data.pages.map(p => {
+    if (!p || !Array.isArray(p.nodes) || !Array.isArray(p.edges) || p.nodes.length>3000 || p.edges.length>6000) throw new Error("図面の形式が不正です。");
+    const ids=new Set();
+    const nodes=p.nodes.map(n=>{
+      if (!n || typeof n.id!=="string" || !n.id || ids.has(n.id) || !Object.hasOwn(SHAPES,n.type) || ![n.x,n.y,n.w,n.h].every(v=>Number.isFinite(v)&&Math.abs(v)<=1000000) || n.w<20 || n.h<20) throw new Error("図形の形式が不正です。");
+      ids.add(n.id);
+      return {id:n.id,type:n.type,x:n.x,y:n.y,w:n.w,h:n.h,label:string(n.label,1000),attributes:string(n.attributes,4000),operations:string(n.operations,4000)};
+    });
+    const nodeIds=new Set(ids);
+    const edges=p.edges.map(e=>{
+      if (!e || typeof e.id!=="string" || !e.id || ids.has(e.id) || !nodeIds.has(e.from) || !nodeIds.has(e.to) || e.from===e.to || !Object.hasOwn(EDGES,e.type)) throw new Error("接続線の形式が不正です。");
+      ids.add(e.id);
+      return {id:e.id,from:e.from,to:e.to,type:e.type,label:string(e.label,1000),fromLabel:string(e.fromLabel,100),toLabel:string(e.toLabel,100)};
+    });
+    return {name:string(p.name,100)||"図面",nodes,edges};
+  });
+  return {version:1,pages,active:Number.isInteger(data.active)&&data.active>=0&&data.active<pages.length?data.active:0};
+}
+
+/** @brief Delete selected items and their incident edges.
+ * @param [in,out] page Current page.
+ * @param [in] ids Selected item identifiers.
+ */
+export function deleteItems(page, ids) {
+  const selected=new Set(ids);
+  page.nodes=page.nodes.filter(n=>!selected.has(n.id));
+  page.edges=page.edges.filter(e=>!selected.has(e.id)&&!selected.has(e.from)&&!selected.has(e.to));
+}
+
+/** @brief Calculate intersection of a node outline with the direction to another node.
+ * @param [in] a Source node.
+ * @param [in] b Target node.
+ * @return Intersection point.
+ */
+export function boundary(a,b) {
+  const x=a.x+a.w/2,y=a.y+a.h/2;
+  const dx=b.x+b.w/2-x,dy=b.y+b.h/2-y;
+  if (!dx&&!dy) return {x:x+a.w/2,y};
+  const rx=a.w/2,ry=a.h/2;
+  let t;
+  if (["usecase","start","end"].includes(a.type)) {
+    t=1/Math.hypot(dx/rx,dy/ry);
+  } else if (a.type==="decision") {
+    t=1/(Math.abs(dx)/rx+Math.abs(dy)/ry);
+  } else {
+    t=1/Math.max(Math.abs(dx)/rx,Math.abs(dy)/ry);
+  }
+  return {x:x+dx*t,y:y+dy*t};
+}

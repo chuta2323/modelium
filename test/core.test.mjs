@@ -1,0 +1,15 @@
+/** @file core.test.mjs @brief Regression tests for schema and geometry. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createDocument,normalizeDocument,deleteItems,boundary} from "../core.mjs";
+
+const fixture=()=>({version:1,active:0,pages:[{name:"Test",nodes:[{id:"a",type:"class",x:0,y:0,w:100,h:100},{id:"b",type:"usecase",x:200,y:0,w:100,h:100}],edges:[{id:"e",from:"a",to:"b",type:"association"}]}]});
+test("empty document round trips",()=>assert.deepEqual(normalizeDocument(createDocument()),createDocument()));
+test("valid document and unknown fields",()=>{const data=fixture();data.pages[0].nodes[0].unknown=123;const n=normalizeDocument(data);assert.equal(n.pages[0].nodes.length,2);assert.equal(n.pages[0].nodes[0].unknown,undefined);});
+test("dangling edge rejected",()=>{const data=fixture();data.pages[0].edges[0].to="missing";assert.throws(()=>normalizeDocument(data));});
+test("duplicate node identifiers rejected",()=>{const data=fixture();data.pages[0].nodes[1].id="a";assert.throws(()=>normalizeDocument(data));});
+test("invalid dimensions rejected",()=>{const data=fixture();data.pages[0].nodes[0].w=0;assert.throws(()=>normalizeDocument(data));});
+test("node deletion cascades to edges",()=>{const p=fixture().pages[0];deleteItems(p,["a"]);assert.equal(p.nodes.length,1);assert.equal(p.edges.length,0);});
+test("edge-only deletion preserves nodes",()=>{const p=fixture().pages[0];deleteItems(p,["e"]);assert.equal(p.nodes.length,2);assert.equal(p.edges.length,0);});
+test("rectangle and ellipse boundaries",()=>{const [a,b]=fixture().pages[0].nodes;assert.deepEqual(boundary(a,b),{x:100,y:50});assert.deepEqual(boundary(b,a),{x:200,y:50});});
+test("decision boundary",()=>{const a={type:"decision",x:0,y:0,w:100,h:100};assert.deepEqual(boundary(a,{x:100,y:100,w:100,h:100}),{x:75,y:75});});

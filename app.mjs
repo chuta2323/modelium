@@ -1,0 +1,444 @@
+/** @file app.mjs @brief SVG rendering, direct manipulation and local file operations. */
+import {SHAPES, EDGES, createDocument, normalizeDocument, deleteItems, boundary} from "./core.mjs";
+
+const NS = "http://www.w3.org/2000/svg";
+const STORAGE_KEY = "modelium.document.v1";
+const GRID_SIZE = 20;
+const HISTORY_LIMIT = 100;
+const $ = id => document.getElementById(id);
+const canvas = $("canvas");
+let doc = createDocument();
+let selection = new Set();
+let undo = [], redo = [];
+let mode = "select", source = null, gesture = null;
+let view = {x:0,y:0,scale:1};
+let snap = true;
+
+/** @brief Create a safe SVG element.
+ * @param [in] tag Element name.
+ * @param [in] attrs SVG attributes.
+ * @param [in] content Text content.
+ * @return SVG element.
+ */
+function svg(tag, attrs={}, content="") {
+  const el=document.createElementNS(NS,tag);
+  for (const [key,value] of Object.entries(attrs)) { el.setAttribute(key,String(value)); }
+  el.textContent=content;
+  return el;
+}
+/** @brief Get the active diagram.
+ * @return Diagram.
+ */
+function page() { return doc.pages[doc.active]; }
+/** @brief Serialize the document.
+ * @return JSON.
+ */
+function snapshot() { return JSON.stringify(doc); }
+/** @brief Store history before an edit.
+ * @param [in] before Previous document snapshot.
+ */
+function history(before) {
+  if (before===snapshot()) return;
+  undo.push(before);
+  if (undo.length>HISTORY_LIMIT) { undo.shift(); }
+  redo=[];
+}
+/** @brief Persist the current document and update action availability. */
+function persist() {
+  try {
+    localStorage.setItem(STORAGE_KEY,snapshot());
+    $("status").textContent="ブラウザ内保存済み";
+  } catch {
+    $("status").textContent="自動保存不可：JSON保存してください";
+  }
+  $("undo").disabled=!undo.length;
+  $("redo").disabled=!redo.length;
+  $("delete").disabled=!selection.size;
+  $("duplicate").disabled=!page().nodes.some(n=>selection.has(n.id));
+}
+/** @brief Apply a document edit and refresh the editor.
+ * @param [in] change Mutation callback.
+ */
+function edit(change) {
+  const before=snapshot();
+  change();
+  history(before);
+  refresh();
+}
+/** @brief Restore the most recent history entry.
+ * @param [in,out] from Source stack.
+ * @param [in,out] to Destination stack.
+ */
+function restore(from,to) {
+  if (!from.length) return;
+  to.push(snapshot());
+  doc=JSON.parse(from.pop());
+  selection.clear();source=null;
+  refresh();
+}
+/** @brief Create reusable SVG definitions. */
+function definitions() {
+  const pattern=svg("pattern",{id:"dots",width:GRID_SIZE,height:GRID_SIZE,patternUnits:"userSpaceOnUse"});
+  pattern.append(svg("circle",{cx:1,cy:1,r:.85,fill:"#d5d5d5"}));
+  $("defs").append(pattern);
+  const marks={arrow:["M1 1 L11 6 L1 11","none"],triangle:["M1 1 L11 6 L1 11 Z","white"],diamond:["M1 6 L6 1 L11 6 L6 11 Z","white"],filled:["M1 6 L6 1 L11 6 L6 11 Z","#333"]};
+  for (const [id,[d,fill]] of Object.entries(marks)) {
+    const marker=svg("marker",{id,viewBox:"0 0 12 12",refX:11,refY:6,markerWidth:12,markerHeight:12,orient:"auto-start-reverse",markerUnits:"userSpaceOnUse"});
+    marker.append(svg("path",{d,fill,stroke:"#333","stroke-width":1.2}));
+    $("defs").append(marker);
+  }
+}
+/** @brief Draw a UML shape in local coordinates.
+ * @param [in] n Node.
+ * @return SVG group.
+ */
+function graphic(n) {
+  const g=svg("g");
+  const w=n.w,h=n.h;
+  const style={fill:"white",stroke:"#333","stroke-width":1.4};
+  const rect=(x,y,width,height,rx=0)=>svg("rect",{x,y,width,height,rx,...style});
+  const line=(x1,y1,x2,y2)=>svg("line",{x1,y1,x2,y2,stroke:"#333","stroke-width":1.4});
+  const label=(x,y,content,anchor="middle",bold=false)=>svg("text",{x,y,"text-anchor":anchor,"font-family":"system-ui,sans-serif","font-size":12,fill:"#252525","font-weight":bold?600:400,"pointer-events":"none"},content);
+  const lines=(content,x,y,count)=>String(content||"").split("\n").slice(0,Math.max(0,count)).forEach((s,i)=>g.append(label(x,y+15*i,s,"start")));
+  if (n.type==="class"||n.type==="interface") {
+    const head=n.type==="interface"?40:26,mid=head+(h-head)/2;
+    g.append(rect(0,0,w,h),line(0,head,w,head),line(0,mid,w,mid));
+    if (n.type==="interface") { g.append(label(w/2,14,"«interface»")); }
+    g.append(label(w/2,head-8,n.label,"middle",true));
+    lines(n.attributes,7,head+15,Math.floor((mid-head-3)/15));
+    lines(n.operations,7,mid+15,Math.floor((h-mid-3)/15));
+  } else if (n.type==="usecase") {
+    g.append(svg("ellipse",{cx:w/2,cy:h/2,rx:w/2,ry:h/2,...style}),label(w/2,h/2+4,n.label));
+  } else if (n.type==="decision") {
+    g.append(svg("polygon",{points:[w/2,0,w,h/2,w/2,h,0,h/2].join(" "),...style}),label(w/2,h/2+4,n.label));
+  } else if (n.type==="actor") {
+    g.append(svg("rect",{width:w,height:h,fill:"transparent"}),svg("circle",{cx:w/2,cy:h*.15,r:Math.min(w,h)*.13,...style}),line(w/2,h*.28,w/2,h*.62),line(w*.18,h*.42,w*.82,h*.42),line(w/2,h*.62,w*.2,h*.82),line(w/2,h*.62,w*.8,h*.82),label(w/2,h-2,n.label));
+  } else if (n.type==="start"||n.type==="end") {
+    g.append(svg("ellipse",{cx:w/2,cy:h/2,rx:w/2-1,ry:h/2-1,...style,fill:n.type==="start"?"#333":"white"}));
+    if (n.type==="end") { g.append(svg("ellipse",{cx:w/2,cy:h/2,rx:w/2-5,ry:h/2-5,fill:"#333"})); }
+  } else if (n.type==="fork") {
+    g.append(svg("rect",{width:w,height:h,fill:"#333"}));
+  } else if (n.type==="package") {
+    g.append(svg("path",{d:"M0 14 V0 H"+w*.43+" L"+w*.5+" 14 H"+w+" V"+h+" H0 Z",...style}),line(0,14,w,14),label(w/2,h/2+8,n.label));
+  } else if (n.type==="note") {
+    g.append(svg("path",{d:"M0 0 H"+(w-15)+" L"+w+" 15 V"+h+" H0 Z",...style}),svg("path",{d:"M"+(w-15)+" 0 V15 H"+w,fill:"none",stroke:"#333"}));
+    lines(n.label,8,19,Math.floor((h-4)/15));
+  } else if (n.type==="component") {
+    g.append(rect(0,0,w,h),rect(w-30,8,20,24),rect(w-34,12,8,5),rect(w-34,22,8,5),label(w/2,h/2+8,n.label));
+  } else {
+    g.append(rect(0,0,w,h,12),label(w/2,h/2+4,n.label));
+  }
+  return g;
+}
+/** @brief Render an edge using node geometry.
+ * @param [in] e Edge.
+ * @param [in] nodes Node lookup map.
+ * @param [in] interactive Include selection and hit area.
+ * @return SVG group.
+ */
+function edgeGraphic(e,nodes,interactive) {
+  const a=boundary(nodes.get(e.from),nodes.get(e.to)),b=boundary(nodes.get(e.to),nodes.get(e.from));
+  const g=svg("g",interactive?{"data-id":e.id,class:"edge"}:{});
+  const coords={x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+  const selected=interactive&&selection.has(e.id);
+  const stroke={...coords,stroke:selected?"#f97316":"#333","stroke-width":selected?2.5:1.5,fill:"none"};
+  if (["dependency","realization"].includes(e.type)) { stroke["stroke-dasharray"]="6 4"; }
+  if (["directed","dependency","flow"].includes(e.type)) { stroke["marker-end"]="url(#arrow)"; }
+  if (["generalization","realization"].includes(e.type)) { stroke["marker-end"]="url(#triangle)"; }
+  if (e.type==="aggregation"||e.type==="composition") { stroke["marker-start"]="url(#"+(e.type==="aggregation"?"diamond":"filled")+")"; }
+  if (interactive) { g.append(svg("line",{...coords,stroke:"transparent","stroke-width":16})); }
+  g.append(svg("line",stroke));
+  for (const [t,ratio] of [[e.fromLabel,.12],[e.label,.5],[e.toLabel,.88]]) {
+    if (t) { g.append(svg("text",{x:a.x+(b.x-a.x)*ratio,y:a.y+(b.y-a.y)*ratio-8,"text-anchor":"middle","font-size":12,"font-family":"system-ui,sans-serif",fill:"#252525",stroke:"white","stroke-width":3,"paint-order":"stroke"},t)); }
+  }
+  return g;
+}
+/** @brief Render the document, view and selection handles. */
+function render() {
+  $("world").setAttribute("transform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
+  $("dots").setAttribute("patternTransform","translate("+view.x+" "+view.y+") scale("+view.scale+")");
+  $("zoom").textContent=Math.round(view.scale*100)+"%";
+  const p=page(),map=new Map(p.nodes.map(n=>[n.id,n]));
+  $("edges").replaceChildren(...p.edges.map(e=>edgeGraphic(e,map,true)));
+  $("nodes").replaceChildren();
+  $("overlay").replaceChildren();
+  for (const n of p.nodes) {
+    const g=svg("g",{transform:"translate("+n.x+" "+n.y+")",class:"node","data-id":n.id});
+    g.append(graphic(n));$("nodes").append(g);
+    if (selection.has(n.id)||source===n.id) {
+      const overlay=svg("g",{transform:"translate("+n.x+" "+n.y+")"});
+      const color="#f97316",r=5/view.scale;
+      overlay.append(svg("rect",{x:-2,y:-2,width:n.w+4,height:n.h+4,fill:"none",stroke:color,"stroke-width":1.5/view.scale,"pointer-events":"none"}));
+      if (selection.size===1&&mode==="select") {
+        overlay.append(svg("rect",{x:n.w-r,y:n.h-r,width:r*2,height:r*2,fill:"white",stroke:color,class:"resize","data-resize":n.id}),svg("circle",{cx:n.w+12/view.scale,cy:n.h/2,r:6/view.scale,fill:"white",stroke:color,class:"port","data-port":n.id}));
+      }
+      $("overlay").append(overlay);
+    }
+  }
+  if (gesture?.type==="connect") {
+    const n=map.get(gesture.id),q=gesture.current;
+    if (n&&q) {
+      const a=boundary(n,{x:q.x,y:q.y,w:0,h:0});
+      $("overlay").append(svg("line",{x1:a.x,y1:a.y,x2:q.x,y2:q.y,stroke:"#f97316","stroke-width":2,"stroke-dasharray":"5 4","pointer-events":"none"}));
+    }
+  }
+  $("delete").disabled=!selection.size;
+  $("duplicate").disabled=!p.nodes.some(n=>selection.has(n.id));
+}
+/** @brief Build the property editor for the selected item. */
+function properties() {
+  const box=$("properties");box.replaceChildren();
+  if (selection.size!==1) { box.textContent=selection.size?selection.size+" 個の要素を選択中":"図形または接続線を選択してください。";return; }
+  const id=[...selection][0];
+  const n=page().nodes.find(n=>n.id===id),e=page().edges.find(e=>e.id===id),item=n||e;
+  if (!item) return;
+  const field=(key,title,kind="input",options=null)=>{
+    const label=document.createElement("label"),input=document.createElement(kind);
+    label.textContent=title;
+    if (options) { for (const [value,name] of Object.entries(options)) { const o=document.createElement("option");o.value=value;o.textContent=name;input.append(o); } }
+    input.value=item[key]??"";
+    if (!options) { input.maxLength=key==="attributes"||key==="operations"?4000:key.endsWith("Label")?100:1000; }
+    input.addEventListener("change",()=>{edit(()=>{item[key]=input.value;});});
+    label.append(input);box.append(label);
+  };
+  if (n) {
+    field("label","名前 / テキスト",n.type==="note"?"textarea":"input");
+    if (["class","interface"].includes(n.type)) { field("attributes","属性","textarea");field("operations","操作","textarea"); }
+  } else {
+    field("type","接続線","select",EDGES);field("label","ラベル");field("fromLabel","接続元の多重度");field("toLabel","接続先の多重度");
+  }
+}
+/** @brief Render page tabs. */
+function tabs() {
+  $("tabs").replaceChildren();
+  doc.pages.forEach((p,i)=>{
+    const button=document.createElement("button");button.textContent=p.name;button.setAttribute("aria-current",String(i===doc.active));
+    button.onclick=()=>{doc.active=i;selection.clear();source=null;view={x:0,y:0,scale:1};refresh();};
+    $("tabs").append(button);
+  });
+  $("removePage").disabled=doc.pages.length===1;
+}
+/** @brief Refresh all UI after a document change. */
+function refresh() { render();properties();tabs();persist(); }
+/** @brief Convert screen coordinates to document coordinates.
+ * @param [in] e Pointer event.
+ * @return Document point.
+ */
+function point(e) {
+  const r=canvas.getBoundingClientRect();
+  return {x:(e.clientX-r.left-view.x)/view.scale,y:(e.clientY-r.top-view.y)/view.scale};
+}
+/** @brief Apply optional grid snapping.
+ * @param [in] value Coordinate.
+ * @return Snapped coordinate.
+ */
+function grid(value) { return snap?Math.round(value/GRID_SIZE)*GRID_SIZE:value; }
+/** @brief Add a node.
+ * @param [in] type Node type.
+ * @param [in] pos Document position.
+ */
+function addNode(type,pos) {
+  if (!Object.hasOwn(SHAPES,type)) return;
+  const [name,w,h]=SHAPES[type],id=crypto.randomUUID();
+  if (page().nodes.length>=3000) { alert("図形数の上限です。");return; }
+  edit(()=>{
+    page().nodes.push({id,type,x:grid(pos.x-w/2),y:grid(pos.y-h/2),w,h,label:["start","end","fork"].includes(type)?"":name,attributes:"",operations:""});
+    selection=new Set([id]);source=null;
+  });
+  if (matchMedia("(max-width:760px)").matches) { $("palettePanel").hidden=true; }
+}
+/** @brief Connect two distinct nodes.
+ * @param [in] from Source identifier.
+ * @param [in] to Target identifier.
+ */
+function connect(from,to) {
+  if (from===to||!page().nodes.some(n=>n.id===from)||!page().nodes.some(n=>n.id===to)) return;
+  if (page().edges.length>=6000) { alert("接続線数の上限です。");return; }
+  const id=crypto.randomUUID();
+  edit(()=>{page().edges.push({id,from,to,type:$("edgeType").value,label:"",fromLabel:"",toLabel:""});selection=new Set([id]);source=null;});
+}
+/** @brief Switch editor interaction mode.
+ * @param [in] next Mode.
+ */
+function setMode(next) {
+  mode=next;source=null;
+  for (const key of ["select","connect","pan"]) { $(key).setAttribute("aria-pressed",String(key===next)); }
+  $("hint").textContent=next==="connect"?"接続元と接続先を順に選択":next==="pan"?"ドラッグでキャンバスを移動":"ドラッグで移動・Shiftで複数選択・右側の丸から接続";
+  render();
+}
+/** @brief Zoom about a viewport coordinate.
+ * @param [in] scale Requested scale.
+ * @param [in] x Viewport x.
+ * @param [in] y Viewport y.
+ */
+function zoom(scale,x=canvas.clientWidth/2,y=canvas.clientHeight/2) {
+  const next=Math.max(.2,Math.min(4,scale)),ratio=next/view.scale;
+  view.x=x-(x-view.x)*ratio;view.y=y-(y-view.y)*ratio;view.scale=next;render();
+}
+/** @brief Duplicate selected nodes and their internal edges. */
+function duplicate() {
+  const p=page(),selected=p.nodes.filter(n=>selection.has(n.id)),map=new Map(selected.map(n=>[n.id,crypto.randomUUID()]));
+  const links=p.edges.filter(e=>map.has(e.from)&&map.has(e.to));
+  if (p.nodes.length+selected.length>3000||p.edges.length+links.length>6000) { alert("図形または接続線数の上限です。");return; }
+  edit(()=>{
+    p.nodes.push(...selected.map(n=>({...n,id:map.get(n.id),x:n.x+GRID_SIZE,y:n.y+GRID_SIZE})));
+    p.edges.push(...links.map(e=>({...e,id:crypto.randomUUID(),from:map.get(e.from),to:map.get(e.to)})));
+    selection=new Set(map.values());
+  });
+}
+/** @brief Download an application-generated file.
+ * @param [in] name Filename.
+ * @param [in] type MIME type.
+ * @param [in] content File contents.
+ */
+function download(name,type,content) {
+  const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement("a");
+  a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+/** @brief Export the active page as SVG without editor overlays. */
+function exportSvg() {
+  const p=page();
+  if (!p.nodes.length) { alert("出力する図形がありません。");return; }
+  const x=Math.min(...p.nodes.map(n=>n.x))-50,y=Math.min(...p.nodes.map(n=>n.y))-50;
+  const w=Math.max(...p.nodes.map(n=>n.x+n.w))-x+50,h=Math.max(...p.nodes.map(n=>n.y+n.h))-y+50;
+  const out=svg("svg",{viewBox:[x,y,w,h].join(" "),width:w,height:h});
+  const defs=$("defs").cloneNode(true);defs.removeAttribute("id");defs.querySelector("#dots").remove();
+  out.append(defs,svg("rect",{x,y,width:w,height:h,fill:"white"}));
+  const map=new Map(p.nodes.map(n=>[n.id,n]));
+  for (const e of p.edges) { out.append(edgeGraphic(e,map,false)); }
+  for (const n of p.nodes) { const g=graphic(n);g.setAttribute("transform","translate("+n.x+" "+n.y+")");out.append(g); }
+  download("modelium.svg","image/svg+xml",new XMLSerializer().serializeToString(out));
+}
+
+definitions();
+for (const [type,[name,w,h]] of Object.entries(SHAPES)) {
+  const button=document.createElement("button");button.draggable=true;
+  const icon=svg("svg",{viewBox:"-5 -5 "+(w+10)+" "+(h+10),"aria-hidden":"true"});
+  icon.append(graphic({type,w,h,label:"",attributes:"",operations:""}));
+  button.append(icon,document.createTextNode(name));
+  button.onclick=()=>addNode(type,{x:(canvas.clientWidth/2-view.x)/view.scale,y:(canvas.clientHeight/2-view.y)/view.scale});
+  button.ondragstart=e=>e.dataTransfer.setData("application/x-modelium-shape",type);
+  $("palette").append(button);
+}
+for (const [value,name] of Object.entries(EDGES)) {
+  const o=document.createElement("option");o.value=value;o.textContent=name;$("edgeType").append(o);
+}
+canvas.addEventListener("dragover",e=>e.preventDefault());
+canvas.addEventListener("drop",e=>{e.preventDefault();addNode(e.dataTransfer.getData("application/x-modelium-shape"),point(e));});
+canvas.addEventListener("pointerdown",e=>{
+  if (gesture||![0,1].includes(e.button)) return;
+  const id=e.target.closest("[data-id]")?.dataset.id;
+  const port=e.target.closest("[data-port]")?.dataset.port,resize=e.target.closest("[data-resize]")?.dataset.resize;
+  const n=page().nodes.find(n=>n.id===id);
+  const p=point(e);
+  if (mode==="pan"||e.button===1) {
+    gesture={type:"pan",x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
+  } else if (port) {
+    gesture={type:"connect",id:port,current:p};source=port;
+  } else if (mode==="connect") {
+    if (n) { if (source&&source!==id) { connect(source,id); } else { source=id;render(); } }
+    else { source=null;render(); }
+    return;
+  } else if (resize) {
+    const item=page().nodes.find(n=>n.id===resize);
+    gesture={type:"resize",id:resize,start:p,w:item.w,h:item.h,before:snapshot()};
+  } else if (id) {
+    if (e.shiftKey) {
+      if (selection.has(id)) { selection.delete(id); } else { selection.add(id); }
+    } else if (!selection.has(id)) { selection=new Set([id]); }
+    if (n&&selection.has(id)) { gesture={type:"move",start:p,before:snapshot(),nodes:page().nodes.filter(n=>selection.has(n.id)).map(n=>({id:n.id,x:n.x,y:n.y}))}; }
+  } else { selection.clear(); }
+  if (gesture) { canvas.setPointerCapture(e.pointerId); }
+  render();properties();
+});
+canvas.addEventListener("pointermove",e=>{
+  if (!gesture) return;
+  const p=point(e),g=gesture;
+  if (g.type==="pan") {
+    view.x=g.vx+e.clientX-g.x;view.y=g.vy+e.clientY-g.y;
+  } else if (g.type==="connect") { g.current=p; }
+  else if (g.type==="resize") {
+    const n=page().nodes.find(n=>n.id===g.id),minH=["class","interface"].includes(n.type)?80:20;
+    n.w=Math.max(20,grid(g.w+p.x-g.start.x));n.h=Math.max(minH,grid(g.h+p.y-g.start.y));
+  } else if (g.type==="move") {
+    const dx=grid(p.x-g.start.x),dy=grid(p.y-g.start.y);
+    for (const original of g.nodes) { const n=page().nodes.find(n=>n.id===original.id);n.x=original.x+dx;n.y=original.y+dy; }
+  }
+  render();
+});
+canvas.addEventListener("pointerup",e=>{
+  if (!gesture) return;
+  const g=gesture;gesture=null;
+  if (g.type==="connect") {
+    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".node")?.dataset.id;
+    source=null;if (target) { connect(g.id,target); }
+  } else if (g.before) { history(g.before); }
+  refresh();
+});
+canvas.addEventListener("pointercancel",()=>{
+  if (gesture?.before) { doc=JSON.parse(gesture.before); }
+  gesture=null;source=null;refresh();
+});
+canvas.addEventListener("dblclick",e=>{
+  const id=e.target.closest("[data-id]")?.dataset.id,n=page().nodes.find(n=>n.id===id);
+  if (!n) return;
+  selection=new Set([id]);$("propertiesPanel").hidden=false;render();properties();$("properties").querySelector("input,textarea")?.focus();
+});
+canvas.addEventListener("wheel",e=>{
+  e.preventDefault();
+  const r=canvas.getBoundingClientRect();
+  if (e.ctrlKey||e.metaKey) { zoom(view.scale*Math.exp(-e.deltaY*.004),e.clientX-r.left,e.clientY-r.top); }
+  else { view.x-=e.deltaX;view.y-=e.deltaY;render(); }
+},{passive:false});
+for (const key of ["select","connect","pan"]) { $(key).onclick=()=>setMode(key); }
+$("snap").onclick=()=>{snap=!snap;$("snap").setAttribute("aria-pressed",String(snap));};
+$("undo").onclick=()=>restore(undo,redo);
+$("redo").onclick=()=>restore(redo,undo);
+$("delete").onclick=()=>edit(()=>{deleteItems(page(),selection);selection.clear();});
+$("duplicate").onclick=duplicate;
+$("minus").onclick=()=>zoom(view.scale/1.25);
+$("plus").onclick=()=>zoom(view.scale*1.25);
+$("zoom").onclick=()=>{view={x:0,y:0,scale:1};render();};
+for (const [id,panel] of [["paletteToggle","palettePanel"],["propertiesToggle","propertiesPanel"]]) {
+  $(id).onclick=()=>{$(panel).hidden=!$(panel).hidden;};
+}
+$("new").onclick=()=>{
+  if (!confirm("新しいドキュメントを作成しますか？ 必要な場合は先にJSONを保存してください。")) return;
+  edit(()=>{doc=createDocument();selection.clear();source=null;view={x:0,y:0,scale:1};});
+};
+$("save").onclick=()=>download("modelium.json","application/json",JSON.stringify(doc,null,2));
+$("export").onclick=exportSvg;
+$("open").onclick=()=>$("file").click();
+$("file").onchange=async e=>{
+  const file=e.target.files[0];e.target.value="";
+  if (!file) return;
+  try {
+    if (file.size>20*1024*1024) throw Error("ファイルが大きすぎます。");
+    const next=normalizeDocument(JSON.parse(await file.text()));
+    if (!confirm("現在のドキュメントを読み込んだファイルに置き換えますか？")) return;
+    edit(()=>{doc=next;selection.clear();source=null;view={x:0,y:0,scale:1};});
+  } catch (error) { alert("読み込み失敗: "+error.message); }
+};
+$("addPage").onclick=()=>{
+  if (doc.pages.length>=100) { alert("図面数の上限です。");return; }
+  edit(()=>{doc.pages.push({name:"図面 "+(doc.pages.length+1),nodes:[],edges:[]});doc.active=doc.pages.length-1;selection.clear();source=null;view={x:0,y:0,scale:1};});
+};
+$("renamePage").onclick=()=>{const name=prompt("図面名",page().name);if (name?.trim()) { edit(()=>{page().name=name.trim().slice(0,100);}); }};
+$("removePage").onclick=()=>{if (doc.pages.length>1&&confirm("この図面を削除しますか？")) { edit(()=>{doc.pages.splice(doc.active,1);doc.active=Math.min(doc.active,doc.pages.length-1);selection.clear();source=null;}); }};
+document.addEventListener("keydown",e=>{
+  if (e.target.closest?.("input,textarea,select,[contenteditable]")) return;
+  const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
+  if (mod&&key==="z") { e.preventDefault();restore(e.shiftKey?redo:undo,e.shiftKey?undo:redo); }
+  else if (mod&&key==="y") { e.preventDefault();restore(redo,undo); }
+  else if (mod&&key==="d") { e.preventDefault();duplicate(); }
+  else if (mod&&key==="s") { e.preventDefault();$("save").click(); }
+  else if (mod&&key==="a") { e.preventDefault();selection=new Set([...page().nodes,...page().edges].map(n=>n.id));render();properties(); }
+  else if (key==="delete") { e.preventDefault();$("delete").click(); }
+  else if (key==="escape") { selection.clear();setMode("select");properties(); }
+});
+try {
+  const saved=localStorage.getItem(STORAGE_KEY);
+  if (saved) { doc=normalizeDocument(JSON.parse(saved)); }
+} catch (error) { alert("自動保存の読み込みに失敗しました: "+error.message); }
+if (matchMedia("(max-width:760px)").matches) { $("palettePanel").hidden=true;$("propertiesPanel").hidden=true; }
+setMode("select");refresh();

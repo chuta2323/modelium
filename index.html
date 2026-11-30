@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- @file index.html @brief modelium. editor layout. -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>modelium.</title>
+<link rel="stylesheet" href="./style.css">
+<script type="module" src="./app.mjs"></script>
+</head>
+<body>
+<header><h1>modelium<span>.</span></h1><span class="subtitle">Where ideas take shape.</span><div class="grow"></div>
+<button id="new">新規</button><button id="open">開く</button><button id="save">保存</button><button id="export">SVG出力</button><input id="file" type="file" accept=".json,application/json" hidden></header>
+<nav class="tools" aria-label="編集ツール">
+<button id="paletteToggle" aria-label="図形パレット表示切替">図形</button>
+<button id="select" aria-pressed="true">選択</button><button id="connect" aria-pressed="false">接続</button><button id="pan" aria-pressed="false">移動</button>
+<button id="undo" title="Ctrl+Z" aria-label="元に戻す">↶</button><button id="redo" title="Ctrl+Shift+Z" aria-label="やり直す">↷</button>
+<button id="duplicate" title="Ctrl+D">複製</button><button id="delete" title="Delete">削除</button><button id="snap" aria-pressed="true">スナップ</button>
+<div class="grow"></div><button id="minus" aria-label="縮小">−</button><button id="zoom" aria-label="倍率リセット">100%</button><button id="plus" aria-label="拡大">＋</button><button id="propertiesToggle">設定</button>
+</nav>
+<div class="workspace">
+<aside id="palettePanel" class="panel left"><h2>UML図形</h2><div id="palette"></div><h2>接続線</h2><select id="edgeType" aria-label="接続線の種類"></select><p>図形をドラッグ、またはクリックで追加。図形の右側のハンドルから接続できます。</p></aside>
+<main id="surface"><svg id="canvas" xmlns="http://www.w3.org/2000/svg" aria-label="作図キャンバス"><defs id="defs"></defs><rect id="grid" width="100%" height="100%" fill="url(#dots)"/><g id="world"><g id="edges"></g><g id="nodes"></g><g id="overlay"></g></g></svg><div id="hint" role="status"></div></main>
+<aside id="propertiesPanel" class="panel right"><h2>プロパティ</h2><div id="properties"></div></aside>
+</div>
+<footer><div id="tabs" aria-label="図面"></div><button id="addPage" aria-label="図面追加">＋</button><button id="renamePage">名前変更</button><button id="removePage">図面削除</button><span id="status" role="status"></span></footer>
+</body></html>

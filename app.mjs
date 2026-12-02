@@ -5,7 +5,7 @@ const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface");
-let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)},graph=null,selection=null,connection=null,drag=null;
+let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)},graph=null,selection=null,drag=null;
 let undo=[],redo=[],timer=null,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
 let view={x:0,y:0,scale:1},inline=null;
 /** @brief Safely create an SVG element.
@@ -86,7 +86,7 @@ function persist(){
  */
 function restore(from,to){
   flush();if(!from.length)return;
-  to.push(snapshot());state=project(JSON.parse(from.pop()));source.value=state.source;selection=null;connection=null;rebuild();
+  to.push(snapshot());state=project(JSON.parse(from.pop()));source.value=state.source;selection=null;rebuild();
 }
 /** @brief Populate an option list without unnecessarily replacing it.
  * @param [in] id Select element ID.
@@ -277,7 +277,7 @@ function rebuild(){
     canvas.removeAttribute("hidden");render();
     status("codeStatus","双方向同期 · 基本構文");
   }catch(error){
-    graph=null;selection=null;connection=null;drag=null;lastTap=null;
+    graph=null;selection=null;drag=null;lastTap=null;
     canvas.replaceChildren();
     status("codeStatus",error.message+" コードは保持されます。",true);
   }
@@ -324,7 +324,7 @@ function connect(from,to,fromPort,toPort){
   if(!from||!to||!graph)return;
   if(graph.type==="state"&&(from==="__end"||to==="__start")){status("status","開始へ入る線・終了から出る線は追加できません。",true);return;}
   edit(g=>{const id="e"+g.edges.length;g.edges.push({id,from,to,op:$("edgeType").value,label:g.type==="sequence"?"message":""});if(g.type!=="sequence"){state.routes[id]={mode:"orthogonal",fromPort,toPort};}selection={kind:"edge",id};});
-  connection=null;controls();
+  controls();
 }
 /** @brief Convert a screen pointer to SVG coordinates.
  * @param [in] event Pointer event.
@@ -400,7 +400,7 @@ $("type").onchange=()=>{const type=$("type").value;flush();if(detectType(state.s
  * @param [in] type Diagram type.
  */
 function newDrawing(type){
-  const before=snapshot();state={source:TYPES[type][1]+"\n",positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)};view={x:0,y:0,scale:1};source.value=state.source;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
+  const before=snapshot();state={source:TYPES[type][1]+"\n",positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)};view={x:0,y:0,scale:1};source.value=state.source;selection=null;storageBlocked=false;remember(before);rebuild();
 }
 $("new").onclick=()=>{flush();if(confirm("新しい図面を作成しますか？")){newDrawing($("type").value);}};
 $("undo").onclick=()=>restore(undo,redo);$("redo").onclick=()=>restore(redo,undo);
@@ -461,41 +461,154 @@ canvas.addEventListener("drop",e=>{if(!graph)return;const kind=e.dataTransfer.ge
 $("remove").onclick=remove;
 $("reset").onclick=()=>{flush();if(!graph)return;const before=snapshot();state.positions=Object.create(null);state.labels=Object.create(null);state.routes=Object.create(null);view={x:0,y:0,scale:1};remember(before);render();controls();persist();};
 $("apply").onclick=()=>{if(!selection)return;const selected=selection,value=$("label").value,members=$("members").value;edit(g=>{const item=(selected.kind==="node"?g.nodes:g.edges).find(n=>n.id===selected.id);if(!item)return;if(!["start","end"].includes(item.kind)){item.label=value;}if(g.type==="class"&&selected.kind==="node"){item.members=members.split(/\r?\n/).filter(Boolean);}});};
+/** @brief Edit text directly on the drawing.
+ * @param [in] kind Selection kind.
+ * @param [in] id Selected ID.
+ */
+function startInline(kind,id){
+  if(!graph||inline)return;
+  const item=(kind==="node"?graph.nodes:graph.edges).find(n=>n.id===id);
+  if(!item||["start","end"].includes(item.kind))return;
+  select(kind,id);
+  const el=[...canvas.querySelectorAll(kind==="node"?"[data-node]":"[data-label]")].find(el=>kind==="node"?el.dataset.node===id:el.dataset.label===id);
+  if(!el){$("label").focus();$("label").select();return;}
+  const b=(kind==="node"?el.querySelector("text")??el:el).getBoundingClientRect(),s=surface.getBoundingClientRect(),input=$("inlineText");
+  input.hidden=false;input.value=item.label;input.style.width=Math.min(surface.clientWidth,Math.max(120,b.width+40))+"px";
+  input.style.left=Math.max(0,Math.min(surface.clientWidth-input.offsetWidth,b.left-s.left+(b.width-input.offsetWidth)/2))+"px";
+  input.style.top=Math.max(0,b.top-s.top-7)+"px";inline={kind,id};input.focus();input.select();
+}
+/** @brief Commit or cancel the native inline editor.
+ * @param [in] commit Keep the change.
+ */
+function finishInline(commit){
+  if(!inline)return;
+  const target=inline,input=$("inlineText"),value=input.value;
+  inline=null;input.hidden=true;
+  if(commit){edit(g=>{const item=(target.kind==="node"?g.nodes:g.edges).find(n=>n.id===target.id);if(item){item.label=value;}});}
+}
+$("inlineText").addEventListener("blur",()=>finishInline(true));
+$("inlineText").addEventListener("keydown",e=>{
+  if(e.isComposing||e.keyCode===229)return;
+  if(e.key==="Enter"||e.key==="Escape"){e.preventDefault();finishInline(e.key==="Enter");}
+});
+/** @brief Find a connection target near a node.
+ * @param [in] p World position.
+ * @return Target or null.
+ */
+function hitPort(p){
+  for(const [id,r] of [...rectangles()].reverse()){
+    const port=nearestPort(r,p),q=ports(r)[port];
+    if(Math.hypot(p.x-q.x,p.y-q.y)<=12/view.scale||(p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h))return {id,port};
+  }
+  return null;
+}
+/** @brief Update a connector's geometry.
+ * @param [in] id Edge ID.
+ * @param [in] change Route fields.
+ */
+function setRoute(id,change){state.routes[id]={mode:"orthogonal",...state.routes[id],...change};}
+$("edgeRoute").onchange=()=>{
+  if(selection?.kind!=="edge"||!graph)return;
+  const before=snapshot();setRoute(selection.id,{mode:$("edgeRoute").value,points:[]});remember(before);render();persist();
+};
+$("codeToggle").onclick=()=>{
+  finishInline(true);
+  const hidden=$("codePanel").hidden=!$("codePanel").hidden;
+  $("workspace").classList.toggle("code-hidden",hidden);$("codeToggle").setAttribute("aria-pressed",String(!hidden));viewport();
+};
+$("minus").onclick=()=>zoomAt(view.scale/1.25);
+$("plus").onclick=()=>zoomAt(view.scale*1.25);
+$("zoom").onclick=()=>{if(!drag){view={x:0,y:0,scale:1};viewport();}};
+canvas.addEventListener("wheel",e=>{
+  if(!graph)return;
+  e.preventDefault();finishInline(true);
+  const box=surface.getBoundingClientRect();zoomAt(view.scale*Math.exp(-e.deltaY*.0015),e.clientX-box.left,e.clientY-box.top);
+},{passive:false});
 canvas.addEventListener("pointerdown",e=>{
   if(e.button!==0||drag)return;
-  flush();if(!graph)return;
-  const port=e.target.closest("[data-port]")?.dataset.port,node=e.target.closest("[data-node]")?.dataset.node,edge=e.target.closest("[data-edge]")?.dataset.edge,label=e.target.closest("[data-label]")?.dataset.label;
-  if(connection!==null&&node){if(connection){connect(connection,node);}else{connection=node;select("node",node);status("status","接続先を選択");}return;}
-  if(port){drag={kind:"connect",id:port,pointer:e.pointerId};canvas.setPointerCapture(e.pointerId);return;}
-  if(node||edge){
-    const matrix=canvas.getScreenCTM().inverse(),p=point(e,matrix),id=node??edge,kind=node?"node":"edge";
-    selection={kind,id};
-    if(node||label){
-      const origin=node?rectangles().get(node):Object.hasOwn(state.labels,id)?state.labels[id]:{x:0,y:0};
-      drag={kind:node?"node":"label",id,start:p,matrix,origin:{x:origin.x,y:origin.y},before:snapshot(),pointer:e.pointerId,moved:false};
-      canvas.setPointerCapture(e.pointerId);
+  const target=e.target;
+  finishInline(true);flush();if(!graph)return;
+  const matrix=canvas.getScreenCTM().inverse(),p=point(e,matrix);
+  const port=target.closest("[data-port]"),node=target.closest("[data-node]")?.dataset.node,edge=target.closest("[data-edge]")?.dataset.edge,label=target.closest("[data-label]")?.dataset.label;
+  const resize=target.closest("[data-resize]")?.dataset.resize,bend=target.closest("[data-bend]"),insert=target.closest("[data-insert-bend]");
+  const before=snapshot(),common={pointer:e.pointerId,start:p,matrix,before,moved:false};
+  if(bend&&e.altKey){
+    const id=bend.dataset.bend,points=[...(state.routes[id]?.points??[])];points.splice(Number(bend.dataset.index),1);setRoute(id,{points});remember(before);render();persist();return;
+  }
+  if(port){
+    drag={...common,kind:"connect",id:port.dataset.port,port:port.dataset.portId,end:p};
+  }else if(resize&&node){
+    const origin=rectangles().get(node);if(!origin)return;
+    drag={...common,kind:"resize",id:node,corner:resize,origin};
+  }else if(bend||insert){
+    const id=bend?.dataset.bend??insert.dataset.insertBend,relation=graph.edges.find(x=>x.id===id),map=rectangles();
+    if(!relation)return;
+    let points=[...(state.routes[id]?.points??[])],index=Number((bend??insert).dataset.index);
+    if(insert){
+      if(!points.length){points=route(map.get(relation.from),map.get(relation.to),false,0,state.routes[id]??{}).slice(1,-1);}
+      index=Math.min(index,points.length);points.splice(index,0,{x:snap(p.x),y:snap(p.y)});
     }
-    render();controls();
-  }else{selection=null;render();controls();}
+    if(!points[index])return;
+    drag={...common,kind:"bend",id,index,points,origin:points[index]};
+  }else if(node||edge){
+    const id=node??edge,kind=node?"node":"edge";selection={kind,id};
+    if(node||label){
+      const origin=node?rectangles().get(node):state.labels[id]??{x:0,y:0};
+      if(!origin)return;
+      drag={...common,kind:node?"node":"label",id,origin:{x:origin.x,y:origin.y}};
+    }else{render();controls();return;}
+  }else{
+    selection=null;drag={...common,kind:"pan",view:{...view},clientX:e.clientX,clientY:e.clientY};
+  }
+  canvas.setPointerCapture(e.pointerId);render();controls();
 });
 canvas.addEventListener("pointermove",e=>{
-  if(!graph||!drag||drag.pointer!==e.pointerId||drag.kind==="connect")return;
+  if(!graph||!drag||drag.pointer!==e.pointerId)return;
   const p=point(e,drag.matrix),dx=p.x-drag.start.x,dy=p.y-drag.start.y;
-  if(!drag.moved&&Math.hypot(dx,dy)<4)return;
+  if(!drag.moved&&Math.hypot(dx,dy)*view.scale<4)return;
   drag.moved=true;
-  if(drag.kind==="node"){state.positions[drag.id]={x:Math.max(0,clamp(snap(drag.origin.x+dx))),y:graph.type==="sequence"?40:Math.max(0,clamp(snap(drag.origin.y+dy)))};}
-  else{state.labels[drag.id]={x:clamp(drag.origin.x+dx),y:clamp(drag.origin.y+dy)};}
+  if(drag.kind==="pan"){
+    view.x=drag.view.x-(e.clientX-drag.clientX)/view.scale;view.y=drag.view.y-(e.clientY-drag.clientY)/view.scale;viewport();return;
+  }
+  if(drag.kind==="connect"){
+    const hit=hitPort(p);drag.end=hit?ports(rectangles().get(hit.id))[hit.port]:p;render();return;
+  }
+  if(drag.kind==="node"){
+    state.positions[drag.id]={...state.positions[drag.id],x:clamp(snap(drag.origin.x+dx)),y:graph.type==="sequence"?40:clamp(snap(drag.origin.y+dy))};
+  }else if(drag.kind==="resize"){
+    const r=drag.origin,min=size(r.node,graph.type),left=drag.corner.includes("w"),top=drag.corner.includes("n");
+    const w=Math.min(4000,Math.max(min.w,snap(r.w+(left?-dx:dx)))),h=Math.min(4000,Math.max(min.h,snap(r.h+(top?-dy:dy))));
+    state.positions[drag.id]={x:clamp(left?r.x+r.w-w:r.x),y:clamp(top?r.y+r.h-h:r.y),w,h};
+  }else if(drag.kind==="bend"){
+    const points=drag.points.map((q,i)=>i===drag.index?{x:clamp(snap(drag.origin.x+dx)),y:clamp(snap(drag.origin.y+dy))}:q);setRoute(drag.id,{points});
+  }else{
+    state.labels[drag.id]={x:clamp(drag.origin.x+dx),y:clamp(drag.origin.y+dy)};
+  }
   render();
 });
 canvas.addEventListener("pointerup",e=>{
   if(!drag||drag.pointer!==e.pointerId)return;
   const d=drag;drag=null;
-  if(d.kind==="connect"){const hit=document.elementsFromPoint(e.clientX,e.clientY).map(el=>el.closest("[data-node]")?.dataset.node).find(Boolean);if(hit){connect(d.id,hit);}}
+  if(d.kind==="connect"){
+    const hit=graph&&hitPort(point(e));if(d.moved&&hit){connect(d.id,hit.id,d.port,hit.port);}else{render();}
+  }else if(d.kind==="pan"){lastTap=null;controls();}
   else if(d.moved){lastTap=null;remember(d.before);persist();controls();}
-  else{const now=performance.now();if(lastTap?.id===d.id&&lastTap.kind===d.kind&&now-lastTap.time<420){lastTap=null;$("label").focus();$("label").select();}else{lastTap={id:d.id,kind:d.kind,time:now};}}
+  else if(d.kind==="node"||d.kind==="label"){
+    const now=performance.now();
+    if(lastTap?.id===d.id&&lastTap.kind===d.kind&&now-lastTap.time<420){lastTap=null;startInline(d.kind==="node"?"node":"edge",d.id);}
+    else{lastTap={id:d.id,kind:d.kind,time:now};}
+  }
 });
-for(const type of ["pointercancel","lostpointercapture"]){canvas.addEventListener(type,e=>{if(drag?.pointer!==e.pointerId)return;const d=drag;drag=null;lastTap=null;if(d.before){state=project(JSON.parse(d.before));rebuild();}});}
-canvas.addEventListener("dblclick",e=>{const n=e.target.closest("[data-node]")?.dataset.node,k=e.target.closest("[data-edge]")?.dataset.edge;if(n||k){select(n?"node":"edge",n??k);$("label").focus();$("label").select();}});
+for(const type of ["pointercancel","lostpointercapture"]){canvas.addEventListener(type,e=>{
+  if(drag?.pointer!==e.pointerId)return;
+  const d=drag;drag=null;lastTap=null;
+  if(d.kind==="pan"){view=d.view;render();}
+  else if(d.before){state=project(JSON.parse(d.before));rebuild();}
+});}
+canvas.addEventListener("dblclick",e=>{
+  const n=e.target.closest("[data-node]")?.dataset.node,k=e.target.closest("[data-edge]")?.dataset.edge;
+  if(n||k){startInline(n?"node":"edge",n??k);}
+});
 $("open").onclick=()=>$("file").click();
 $("label").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();$("apply").click();}});
 $("file").onchange=async e=>{
@@ -504,7 +617,7 @@ $("file").onchange=async e=>{
     if(file.size>2000000)throw Error("ファイルが大きすぎます。");
     const value=await file.text(),next=file.name.toLowerCase().endsWith(".json")?project(JSON.parse(value)):project({version:3,source:value});
     flush();if(!confirm("現在の図面を置き換えますか？"))return;
-    const before=snapshot();state=next;source.value=next.source;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
+    const before=snapshot();state=next;source.value=next.source;selection=null;storageBlocked=false;remember(before);rebuild();
   }catch(error){status("status",error.message,true);}
 };
 $("save").onclick=()=>{flush();download("modelium.json","application/json",JSON.stringify(JSON.parse(snapshot()),null,2));};
@@ -519,17 +632,20 @@ $("pngCopy").onclick=async()=>{
   finally{copying=false;controls();}
 };
 document.addEventListener("keydown",e=>{
-  if(e.target.closest("input,textarea,select"))return;
+  if(e.target.closest("input,textarea,select")||drag&&e.key!=="Escape")return;
   if(e.key==="Delete"){e.preventDefault();remove();}
+  if(e.key==="F2"&&selection){e.preventDefault();startInline(selection.kind,selection.id);}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="d"){e.preventDefault();duplicate();}
+  if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==="c"){e.preventDefault();$("pngCopy").click();}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();restore(e.shiftKey?redo:undo,e.shiftKey?undo:redo);}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s"){e.preventDefault();$("save").click();}
-  if(e.key==="Escape"){if(drag){const d=drag;drag=null;if(d.before){state=project(JSON.parse(d.before));rebuild();}if(canvas.hasPointerCapture(d.pointer)){canvas.releasePointerCapture(d.pointer);}}connection=null;selection=null;render();controls();}
+  if(e.key==="Escape"){if(drag){const d=drag;drag=null;if(d.kind==="pan"){view=d.view;}else if(d.before){state=project(JSON.parse(d.before));rebuild();}if(canvas.hasPointerCapture(d.pointer)){canvas.releasePointerCapture(d.pointer);}}selection=null;render();controls();}
 });
 try{const saved=localStorage.getItem(STORAGE_KEY);if(saved){state=project(JSON.parse(saved));lastSaved=saved;}}
 catch{storageBlocked=true;status("status","以前の自動保存を保護しています。JSON保存してください。",true);}
 source.value=state.source;rebuild();
-window.addEventListener("resize",()=>{if(graph){render();}});
-window.addEventListener("pagehide",flush);
+window.addEventListener("resize",()=>{if(graph){viewport();}});
+window.addEventListener("pagehide",()=>{finishInline(true);flush();});
 
 /** @brief Register the versioned offline shell on supported secure origins. */
 function registerOfflineSupport(){

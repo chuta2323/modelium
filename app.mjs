@@ -1,12 +1,15 @@
 /** @file app.mjs @brief Mermaid source editing, direct manipulation, persistence and export. */
-import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.0.0";
-import {snap,size,autoLayout,route,midpoint} from "./layout.mjs?v=2.0.0";
+import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.0.1";
+import {snap,size,autoLayout,route,midpoint} from "./layout.mjs?v=2.0.1";
 const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
+const PREVIEW_URL="./preview.html?v=2.0.1";
+const MERMAID_URL="./vendor/mermaid-11.16.1/mermaid.min.js";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface"),frame=$("official");
 let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null)},graph=null,selection=null,connection=null,drag=null;
 let undo=[],redo=[],timer=null,official=false,ready=false,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
+let previewLoading=false,previewBundle=null;
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
  * @param [in] attrs Attributes.
@@ -214,7 +217,30 @@ function controls(){
 /** @brief Send current source to the isolated official renderer.
  */
 function preview(){
-  if(ready&&official){frame.contentWindow.postMessage({kind:"render",source:detectType(state.source)?state.source:""},"*");}
+  if(!official)return;
+  if(ready){
+    frame.contentWindow.postMessage({kind:"render",source:detectType(state.source)?state.source:""},"*");
+  }else if(!previewLoading){
+    loadPreview();
+  }
+}
+/** @brief Fetch the local preview shell and renderer through the PWA's controlled page.
+ * @note The sandbox remains opaque; its renderer receives bytes by message, not by a network request.
+ */
+async function loadPreview(){
+  previewLoading=true;
+  status("status","Mermaidを読み込み中…");
+  try{
+    const responses=await Promise.all([fetch(PREVIEW_URL),fetch(MERMAID_URL)]);
+    if(responses.some(response=>!response.ok))throw Error("同梱ファイルがありません。");
+    const [html,bundle]=await Promise.all(responses.map(response=>response.text()));
+    if(!bundle.trim())throw Error("Mermaid本体が空です。");
+    previewBundle=bundle;
+    frame.srcdoc=html;
+  }catch(error){
+    previewLoading=false;previewBundle=null;
+    status("status","Mermaid読み込み失敗: "+error.message+" 再度プレビューを開いてください。",true);
+  }
 }
 /** @brief Reparse without dropping unsupported Mermaid constructs.
  */
@@ -348,8 +374,20 @@ function newDrawing(type){
 $("new").onclick=()=>{flush();if(confirm("新しい図面を作成しますか？")){newDrawing($("type").value);}};
 $("editView").onclick=()=>{flush();if(graph){official=false;controls();render();}};
 $("officialView").onclick=()=>{flush();official=true;controls();preview();};
-window.addEventListener("message",event=>{if(event.source===frame.contentWindow&&event.data?.kind==="ready"){ready=true;preview();}});
-frame.addEventListener("load",()=>{ready=true;preview();});
+window.addEventListener("message",event=>{
+  if(event.source!==frame.contentWindow)return;
+  if(event.data?.kind==="ready"&&previewLoading&&previewBundle!==null){
+    frame.contentWindow.postMessage({kind:"initialize",bundle:previewBundle},"*");
+    previewBundle=null;
+  }else if(event.data?.kind==="renderer-ready"&&previewLoading){
+    ready=true;previewLoading=false;
+    status("status","Mermaid公式プレビュー");
+    preview();
+  }else if(event.data?.kind==="renderer-error"&&previewLoading){
+    previewLoading=false;ready=false;previewBundle=null;
+    status("status","Mermaid初期化失敗: "+String(event.data.message??"不明なエラー"),true);
+  }
+});
 $("undo").onclick=()=>restore(undo,redo);$("redo").onclick=()=>restore(redo,undo);
 $("add").onclick=()=>{
   edit(g=>{

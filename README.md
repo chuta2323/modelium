@@ -6,7 +6,7 @@ Mermaidコードと図を連動して編集できるWebエディタ。
 
 **[modelium. を開く](https://chuta2323.github.io/modelium/)**
 
-Ver.2.0.0
+Ver.2.0.1
 
 ## 主な機能
 
@@ -23,7 +23,7 @@ Ver.2.0.0
 
 ## インストール
 
-Chrome / EdgeのメニューやSafariの「ホーム画面に追加」からインストールできます。初回キャッシュ完了後、基本構文の作図はオフラインで利用できます。公式プレビューはCDNからMermaidを読み込むため、ネット接続が必要です。
+Chrome / EdgeのメニューやSafariの「ホーム画面に追加」からインストールできます。初回オンライン起動でキャッシュを完了すると、基本構文の作図とMermaid公式プレビューをオフラインで利用できます。更新時は開いているmodelium.のタブ・PWAをすべて閉じて再起動してください。外部画像などネット上の素材はオフラインでは表示できません。
 
 ## 旧版の図面
 
@@ -33,4 +33,4 @@ Chrome / EdgeのメニューやSafariの「ホーム画面に追加」からイ�
 
 [MIT License](LICENSE) — Copyright (c) 2026 chuta2323
 
-公式プレビュー: Mermaid 11.16.1 ([MIT License](https://github.com/mermaid-js/mermaid/blob/develop/LICENSE)) を実行時にCDNから読み込みます。
+公式プレビュー: Mermaid 11.16.1を同梱しています。[MIT License](vendor/mermaid-11.16.1/LICENSE) / [依存ライブラリのライセンス表記](vendor/mermaid-11.16.1/THIRD-PARTY-NOTICES.txt)。

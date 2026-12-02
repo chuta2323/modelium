@@ -14,3 +14,6 @@ test("unknown constructs are not discarded",()=>{
 });
 test("unique ID",()=>{assert.equal(newId(parse("flowchart TD\nN1[A]"),"process"),"N2");});
 test("frontmatter is detectable but not GUI-editable",()=>{const s="---\nconfig:\n  layout: elk\n---\nflowchart TD\nA --> B";assert.equal(detectType(s),"flow");assert.throws(()=>parse(s));});
+
+test("reserved object keys and chained edges are not accepted by graphical parser",()=>{assert.throws(()=>parse("flowchart TD\n__proto__[A]"));assert.throws(()=>parse("flowchart TD\nA --> B --> C"));});
+test("empty sequence messages remain source-only",()=>{assert.throws(()=>parse("sequenceDiagram\nA->>B:"));});

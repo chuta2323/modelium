@@ -69,7 +69,7 @@ function edgeParts(type,line){
   const token=type==="state"?ID+"|\\[\\*\\]":ID;
   const m=line.match(new RegExp("^("+token+")\\s*("+ops+")\\s*("+token+")(?:\\s*:\\s*(.*))?$"));
   if(!m)return null;
-  if(type==="sequence"&&m[4]===undefined)throw Error("メッセージ本文がありません。");
+  if(type==="sequence"&&(m[4]===undefined||!m[4].trim()))throw Error("空メッセージはコード専用です。");
   return {a:{id:m[1]==="[*]"?"__start":m[1]},b:{id:m[3]==="[*]"?"__end":m[3]},op:m[2],label:text(m[4]??"")};
 }
 /** @brief Parse only the lossless editable subset. Reject every unknown statement.
@@ -83,7 +83,7 @@ export function parse(source){
   const graph={type,direction:"TD",nodes:[],edges:[],comments:[]},nodes=new Map(),lines=source.split(/\r?\n/);
   let header=false,member=null;
   const ensure=n=>{
-    if(!VALID_ID.test(n.id))throw Error("不正なID");
+    if(!VALID_ID.test(n.id)||["__proto__","constructor","prototype"].includes(n.id))throw Error("不正なID");
     if(type==="state"&&["__start","__end"].includes(n.id)){
       if(n.kind)throw Error("開始・終了用の予約IDです。");
       n={id:n.id,kind:n.id==="__start"?"start":"end",label:n.id==="__start"?"開始":"終了"};

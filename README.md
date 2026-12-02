@@ -9,6 +9,8 @@ UMLやフローチャートを直感的に作成できるWebエディタ。
 
 Ver.1.1.1
 
+**[Mermaid連動版を試す（modelium. Next）](https://chuta2323.github.io/modelium/next/)** — 開発中の試作版。旧版の図面はそのまま保持されます。
+
 ## 主な機能
 
 - アプリとしてインストール・初回読み込み後のオフライン利用

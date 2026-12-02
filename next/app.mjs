@@ -5,8 +5,8 @@ const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface"),frame=$("official");
-let state={source:example("flow"),positions:{},labels:{}},graph=null,selection=null,connection=null,drag=null;
-let undo=[],redo=[],timer=null,official=false,ready=false,storageBlocked=false,copying=false,lastSaved="";
+let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null)},graph=null,selection=null,connection=null,drag=null;
+let undo=[],redo=[],timer=null,official=false,ready=false,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
  * @param [in] attrs Attributes.
@@ -41,7 +41,7 @@ function coordinates(value){
  * @return Next project.
  */
 function project(value){
-  if(!value||value.version!==3||typeof value.source!=="string"||value.source.length>MAX_SOURCE||!detectType(value.source))throw Error("Next形式のJSONではありません。旧版のJSONは旧版で開いてください。");
+  if(!value||value.version!==3||typeof value.source!=="string"||value.source.length>MAX_SOURCE)throw Error("Next形式のJSONではありません。旧版のJSONは旧版で開いてください。");
   return {source:value.source,positions:coordinates(value.positions),labels:coordinates(value.labels)};
 }
 /** @brief Serialize the working state for undo and persistence.
@@ -197,7 +197,7 @@ function controls(){
   if(type){$("type").value=type;options("nodeType",NODE_TYPES[type]);options("edgeType",EDGE_TYPES[type]);}
   for(const id of ["add","connect","reset"]){$(id).disabled=!editable;}
   $("remove").disabled=!editable||!selection;
-  $("svgSave").disabled=!graph;$("pngCopy").disabled=!graph||copying;
+  $("svgSave").disabled=!graph||!graph.nodes.length;$("pngCopy").disabled=!graph||!graph.nodes.length||copying;
   $("undo").disabled=!undo.length;$("redo").disabled=!redo.length;
   $("connect").setAttribute("aria-pressed",String(connection!==null));
   $("editView").disabled=!graph;
@@ -214,7 +214,7 @@ function controls(){
 /** @brief Send current source to the isolated official renderer.
  */
 function preview(){
-  if(ready&&official&&detectType(state.source)){frame.contentWindow.postMessage({kind:"render",source:state.source},"*");}
+  if(ready&&official){frame.contentWindow.postMessage({kind:"render",source:detectType(state.source)?state.source:""},"*");}
 }
 /** @brief Reparse without dropping unsupported Mermaid constructs.
  */
@@ -222,7 +222,7 @@ function rebuild(){
   try{
     graph=parse(state.source);
     if(selection&&!(selection.kind==="node"?graph.nodes:graph.edges).some(n=>n.id===selection.id)){selection=null;}
-    if(!official){render();}
+    if(!official){canvas.hidden=false;render();}
     status("codeStatus","双方向同期 · 基本構文");
   }catch(error){
     graph=null;selection=null;connection=null;official=true;status("codeStatus",error.message+" コードは保持されます。",true);
@@ -237,11 +237,11 @@ function flush(){
   const before=snapshot(),oldType=detectType(state.source),newType=detectType(source.value);
   if(source.value.length>MAX_SOURCE){status("codeStatus","コードは10万文字までです。",true);source.value=state.source;return;}
   state.source=source.value;
-  if(oldType!==newType){state.positions={};state.labels={};}
+  if(oldType!==newType){state.positions=Object.create(null);state.labels=Object.create(null);}
   // Edge IDs are positional in Mermaid; retain offsets only for unchanged relations.
   try{
     const next=parse(state.source),old=graph;
-    if(old){const mapped={};for(const e of next.edges){const match=old.edges.find(x=>x.from===e.from&&x.to===e.to&&x.op===e.op&&x.label===e.label);if(match&&Object.hasOwn(state.labels,match.id)){mapped[e.id]=state.labels[match.id];}}state.labels=mapped;}
+    if(old){const mapped=Object.create(null),used=new Set();for(const e of next.edges){const match=old.edges.find(x=>!used.has(x.id)&&x.from===e.from&&x.to===e.to&&x.op===e.op&&x.label===e.label);if(match){used.add(match.id);if(Object.hasOwn(state.labels,match.id)){mapped[e.id]=state.labels[match.id];}}}state.labels=mapped;}
   }catch{}
   remember(before);rebuild();
 }
@@ -271,10 +271,11 @@ function connect(from,to){
 }
 /** @brief Convert a screen pointer to SVG coordinates.
  * @param [in] event Pointer event.
+ * @param [in] matrix Screen-to-document transform.
  * @return SVG point.
  */
-function point(event){
-  const p=canvas.createSVGPoint();p.x=event.clientX;p.y=event.clientY;return p.matrixTransform(canvas.getScreenCTM().inverse());
+function point(event,matrix=canvas.getScreenCTM().inverse()){
+  const p=canvas.createSVGPoint();p.x=event.clientX;p.y=event.clientY;return p.matrixTransform(matrix);
 }
 /** @brief Clamp document coordinates for safe rendering and import.
  * @param [in] value Coordinate.
@@ -311,7 +312,7 @@ function download(name,mime,value){
  */
 function exportDrawing(){
   flush();if(!graph||!graph.nodes.length)throw Error("編集図面がありません。");
-  const root=svg("svg",{style:"background:white",width:1,height:1});
+  const root=svg("svg",{width:1,height:1});
   root.style.position="absolute";root.style.left="-20000px";document.body.append(root);
   try{
     const content=draw(root,false),box=content.getBBox(),x=box.x-30,y=box.y-30,w=Math.ceil(box.width+60),h=Math.ceil(box.height+60);
@@ -342,10 +343,10 @@ $("type").onchange=()=>{const type=$("type").value;flush();if(detectType(state.s
  * @param [in] type Diagram type.
  */
 function newDrawing(type){
-  const before=snapshot();state={source:example(type),positions:{},labels:{}};source.value=state.source;official=false;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
+  const before=snapshot();state={source:example(type),positions:Object.create(null),labels:Object.create(null)};source.value=state.source;official=false;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
 }
 $("new").onclick=()=>{flush();if(confirm("新しい図面を作成しますか？")){newDrawing($("type").value);}};
-$("editView").onclick=()=>{flush();if(graph){official=false;render();controls();}};
+$("editView").onclick=()=>{flush();if(graph){official=false;controls();render();}};
 $("officialView").onclick=()=>{flush();official=true;controls();preview();};
 window.addEventListener("message",event=>{if(event.source===frame.contentWindow&&event.data?.kind==="ready"){ready=true;preview();}});
 frame.addEventListener("load",()=>{ready=true;preview();});
@@ -363,7 +364,7 @@ $("add").onclick=()=>{
 };
 $("connect").onclick=()=>{flush();if(!graph||official)return;connection=connection===null?"":null;status("status",connection===null?"接続を終了":"接続元と接続先の図形を順にクリック");controls();};
 $("remove").onclick=remove;
-$("reset").onclick=()=>{flush();if(!graph)return;const before=snapshot();state.positions={};state.labels={};remember(before);render();controls();persist();};
+$("reset").onclick=()=>{flush();if(!graph)return;const before=snapshot();state.positions=Object.create(null);state.labels=Object.create(null);remember(before);render();controls();persist();};
 $("apply").onclick=()=>{if(!selection)return;const selected=selection,value=$("label").value,members=$("members").value;edit(g=>{const item=(selected.kind==="node"?g.nodes:g.edges).find(n=>n.id===selected.id);if(!item)return;if(!["start","end"].includes(item.kind)){item.label=value;}if(g.type==="class"&&selected.kind==="node"){item.members=members.split(/\r?\n/).filter(Boolean);}});};
 canvas.addEventListener("pointerdown",e=>{
   if(e.button!==0||drag)return;
@@ -372,11 +373,11 @@ canvas.addEventListener("pointerdown",e=>{
   if(connection!==null&&node){if(connection){connect(connection,node);}else{connection=node;select("node",node);status("status","接続先を選択");}return;}
   if(port){drag={kind:"connect",id:port,pointer:e.pointerId};canvas.setPointerCapture(e.pointerId);return;}
   if(node||edge){
-    const p=point(e),id=node??edge,kind=node?"node":"edge";
+    const matrix=canvas.getScreenCTM().inverse(),p=point(e,matrix),id=node??edge,kind=node?"node":"edge";
     selection={kind,id};
     if(node||label){
       const origin=node?rectangles().get(node):Object.hasOwn(state.labels,id)?state.labels[id]:{x:0,y:0};
-      drag={kind:node?"node":"label",id,start:p,origin:{x:origin.x,y:origin.y},before:snapshot(),pointer:e.pointerId,moved:false};
+      drag={kind:node?"node":"label",id,start:p,matrix,origin:{x:origin.x,y:origin.y},before:snapshot(),pointer:e.pointerId,moved:false};
       canvas.setPointerCapture(e.pointerId);
     }
     render();controls();
@@ -384,10 +385,10 @@ canvas.addEventListener("pointerdown",e=>{
 });
 canvas.addEventListener("pointermove",e=>{
   if(!drag||drag.pointer!==e.pointerId||drag.kind==="connect")return;
-  const p=point(e),dx=p.x-drag.start.x,dy=p.y-drag.start.y;
+  const p=point(e,drag.matrix),dx=p.x-drag.start.x,dy=p.y-drag.start.y;
   if(!drag.moved&&Math.hypot(dx,dy)<4)return;
   drag.moved=true;
-  if(drag.kind==="node"){state.positions[drag.id]={x:clamp(snap(drag.origin.x+dx)),y:graph.type==="sequence"?40:clamp(snap(drag.origin.y+dy))};}
+  if(drag.kind==="node"){state.positions[drag.id]={x:Math.max(0,clamp(snap(drag.origin.x+dx))),y:graph.type==="sequence"?40:Math.max(0,clamp(snap(drag.origin.y+dy)))};}
   else{state.labels[drag.id]={x:clamp(drag.origin.x+dx),y:clamp(drag.origin.y+dy)};}
   render();
 });
@@ -395,11 +396,13 @@ canvas.addEventListener("pointerup",e=>{
   if(!drag||drag.pointer!==e.pointerId)return;
   const d=drag;drag=null;
   if(d.kind==="connect"){const hit=document.elementsFromPoint(e.clientX,e.clientY).map(el=>el.closest("[data-node]")?.dataset.node).find(Boolean);if(hit){connect(d.id,hit);}}
-  else if(d.moved){remember(d.before);persist();controls();}
+  else if(d.moved){lastTap=null;remember(d.before);persist();controls();}
+  else{const now=performance.now();if(lastTap?.id===d.id&&lastTap.kind===d.kind&&now-lastTap.time<420){lastTap=null;$("label").focus();$("label").select();}else{lastTap={id:d.id,kind:d.kind,time:now};}}
 });
-canvas.addEventListener("pointercancel",e=>{if(drag?.pointer!==e.pointerId)return;const d=drag;drag=null;if(d.before){state=project(JSON.parse(d.before));rebuild();}});
+for(const type of ["pointercancel","lostpointercapture"]){canvas.addEventListener(type,e=>{if(drag?.pointer!==e.pointerId)return;const d=drag;drag=null;lastTap=null;if(d.before){state=project(JSON.parse(d.before));rebuild();}});}
 canvas.addEventListener("dblclick",e=>{const n=e.target.closest("[data-node]")?.dataset.node,k=e.target.closest("[data-edge]")?.dataset.edge;if(n||k){select(n?"node":"edge",n??k);$("label").focus();$("label").select();}});
 $("open").onclick=()=>$("file").click();
+$("label").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();$("apply").click();}});
 $("file").onchange=async e=>{
   const file=e.target.files[0];e.target.value="";if(!file)return;
   try{
@@ -425,7 +428,7 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Delete"){e.preventDefault();remove();}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();restore(e.shiftKey?redo:undo,e.shiftKey?undo:redo);}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s"){e.preventDefault();$("save").click();}
-  if(e.key==="Escape"){connection=null;selection=null;render();controls();}
+  if(e.key==="Escape"){if(drag){const d=drag;drag=null;if(d.before){state=project(JSON.parse(d.before));rebuild();}if(canvas.hasPointerCapture(d.pointer)){canvas.releasePointerCapture(d.pointer);}}connection=null;selection=null;render();controls();}
 });
 try{const saved=localStorage.getItem(STORAGE_KEY);if(saved){state=project(JSON.parse(saved));lastSaved=saved;}}
 catch{storageBlocked=true;status("status","以前の自動保存を保護しています。JSON保存してください。",true);}

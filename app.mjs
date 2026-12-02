@@ -1,15 +1,12 @@
 /** @file app.mjs @brief Mermaid source editing, direct manipulation, persistence and export. */
-import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.0.1";
-import {snap,size,autoLayout,route,midpoint} from "./layout.mjs?v=2.0.1";
+import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.0.2";
+import {snap,size,autoLayout,route,midpoint} from "./layout.mjs?v=2.0.2";
 const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
-const PREVIEW_URL="./preview.html?v=2.0.1";
-const MERMAID_URL="./vendor/mermaid-11.16.1/mermaid.min.js";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
-const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface"),frame=$("official");
+const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface");
 let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null)},graph=null,selection=null,connection=null,drag=null;
-let undo=[],redo=[],timer=null,official=false,ready=false,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
-let previewLoading=false,previewBundle=null;
+let undo=[],redo=[],timer=null,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
  * @param [in] attrs Attributes.
@@ -196,16 +193,15 @@ function render(){
 /** @brief Synchronize editing affordances and current selection.
  */
 function controls(){
-  const editable=!!graph&&!official,type=detectType(state.source);
+  const editable=!!graph,type=detectType(state.source);
   if(type){$("type").value=type;options("nodeType",NODE_TYPES[type]);options("edgeType",EDGE_TYPES[type]);}
   for(const id of ["add","connect","reset"]){$(id).disabled=!editable;}
   $("remove").disabled=!editable||!selection;
   $("svgSave").disabled=!graph||!graph.nodes.length;$("pngCopy").disabled=!graph||!graph.nodes.length||copying;
   $("undo").disabled=!undo.length;$("redo").disabled=!redo.length;
   $("connect").setAttribute("aria-pressed",String(connection!==null));
-  $("editView").disabled=!graph;
-  $("editView").setAttribute("aria-pressed",String(!official));$("officialView").setAttribute("aria-pressed",String(official));
-  canvas.hidden=official;frame.hidden=!official;
+  canvas.hidden=!editable;
+  $("invalidDrawing").hidden=editable;
   const item=selection&&graph?(selection.kind==="node"?graph.nodes:graph.edges).find(n=>n.id===selection.id):null;
   $("inspector").hidden=!editable||!item;
   if(item){
@@ -214,46 +210,20 @@ function controls(){
     $("members").value=(item.members??[]).join("\n");
   }
 }
-/** @brief Send current source to the isolated official renderer.
- */
-function preview(){
-  if(!official)return;
-  if(ready){
-    frame.contentWindow.postMessage({kind:"render",source:detectType(state.source)?state.source:""},"*");
-  }else if(!previewLoading){
-    loadPreview();
-  }
-}
-/** @brief Fetch the local preview shell and renderer through the PWA's controlled page.
- * @note The sandbox remains opaque; its renderer receives bytes by message, not by a network request.
- */
-async function loadPreview(){
-  previewLoading=true;
-  status("status","Mermaidを読み込み中…");
-  try{
-    const responses=await Promise.all([fetch(PREVIEW_URL),fetch(MERMAID_URL)]);
-    if(responses.some(response=>!response.ok))throw Error("同梱ファイルがありません。");
-    const [html,bundle]=await Promise.all(responses.map(response=>response.text()));
-    if(!bundle.trim())throw Error("Mermaid本体が空です。");
-    previewBundle=bundle;
-    frame.srcdoc=html;
-  }catch(error){
-    previewLoading=false;previewBundle=null;
-    status("status","Mermaid読み込み失敗: "+error.message+" 再度プレビューを開いてください。",true);
-  }
-}
 /** @brief Reparse without dropping unsupported Mermaid constructs.
  */
 function rebuild(){
   try{
     graph=parse(state.source);
     if(selection&&!(selection.kind==="node"?graph.nodes:graph.edges).some(n=>n.id===selection.id)){selection=null;}
-    if(!official){canvas.hidden=false;render();}
+    canvas.hidden=false;render();
     status("codeStatus","双方向同期 · 基本構文");
   }catch(error){
-    graph=null;selection=null;connection=null;official=true;status("codeStatus",error.message+" コードは保持されます。",true);
+    graph=null;selection=null;connection=null;drag=null;lastTap=null;
+    canvas.replaceChildren();
+    status("codeStatus",error.message+" コードは保持されます。",true);
   }
-  controls();preview();persist();
+  controls();persist();
 }
 /** @brief Commit pending text editing before another operation.
  */
@@ -275,7 +245,7 @@ function flush(){
  * @param [in] change Model mutation.
  */
 function edit(change){
-  flush();if(!graph||official)return;
+  flush();if(!graph)return;
   const before=snapshot(),next=structuredClone(graph);
   try{
     change(next);
@@ -369,25 +339,9 @@ $("type").onchange=()=>{const type=$("type").value;flush();if(detectType(state.s
  * @param [in] type Diagram type.
  */
 function newDrawing(type){
-  const before=snapshot();state={source:example(type),positions:Object.create(null),labels:Object.create(null)};source.value=state.source;official=false;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
+  const before=snapshot();state={source:example(type),positions:Object.create(null),labels:Object.create(null)};source.value=state.source;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
 }
 $("new").onclick=()=>{flush();if(confirm("新しい図面を作成しますか？")){newDrawing($("type").value);}};
-$("editView").onclick=()=>{flush();if(graph){official=false;controls();render();}};
-$("officialView").onclick=()=>{flush();official=true;controls();preview();};
-window.addEventListener("message",event=>{
-  if(event.source!==frame.contentWindow)return;
-  if(event.data?.kind==="ready"&&previewLoading&&previewBundle!==null){
-    frame.contentWindow.postMessage({kind:"initialize",bundle:previewBundle},"*");
-    previewBundle=null;
-  }else if(event.data?.kind==="renderer-ready"&&previewLoading){
-    ready=true;previewLoading=false;
-    status("status","Mermaid公式プレビュー");
-    preview();
-  }else if(event.data?.kind==="renderer-error"&&previewLoading){
-    previewLoading=false;ready=false;previewBundle=null;
-    status("status","Mermaid初期化失敗: "+String(event.data.message??"不明なエラー"),true);
-  }
-});
 $("undo").onclick=()=>restore(undo,redo);$("redo").onclick=()=>restore(redo,undo);
 $("add").onclick=()=>{
   edit(g=>{
@@ -400,13 +354,13 @@ $("add").onclick=()=>{
     selection={kind:"node",id};
   });
 };
-$("connect").onclick=()=>{flush();if(!graph||official)return;connection=connection===null?"":null;status("status",connection===null?"接続を終了":"接続元と接続先の図形を順にクリック");controls();};
+$("connect").onclick=()=>{flush();if(!graph)return;connection=connection===null?"":null;status("status",connection===null?"接続を終了":"接続元と接続先の図形を順にクリック");controls();};
 $("remove").onclick=remove;
 $("reset").onclick=()=>{flush();if(!graph)return;const before=snapshot();state.positions=Object.create(null);state.labels=Object.create(null);remember(before);render();controls();persist();};
 $("apply").onclick=()=>{if(!selection)return;const selected=selection,value=$("label").value,members=$("members").value;edit(g=>{const item=(selected.kind==="node"?g.nodes:g.edges).find(n=>n.id===selected.id);if(!item)return;if(!["start","end"].includes(item.kind)){item.label=value;}if(g.type==="class"&&selected.kind==="node"){item.members=members.split(/\r?\n/).filter(Boolean);}});};
 canvas.addEventListener("pointerdown",e=>{
   if(e.button!==0||drag)return;
-  flush();if(!graph||official)return;
+  flush();if(!graph)return;
   const port=e.target.closest("[data-port]")?.dataset.port,node=e.target.closest("[data-node]")?.dataset.node,edge=e.target.closest("[data-edge]")?.dataset.edge,label=e.target.closest("[data-label]")?.dataset.label;
   if(connection!==null&&node){if(connection){connect(connection,node);}else{connection=node;select("node",node);status("status","接続先を選択");}return;}
   if(port){drag={kind:"connect",id:port,pointer:e.pointerId};canvas.setPointerCapture(e.pointerId);return;}
@@ -422,7 +376,7 @@ canvas.addEventListener("pointerdown",e=>{
   }else{selection=null;render();controls();}
 });
 canvas.addEventListener("pointermove",e=>{
-  if(!drag||drag.pointer!==e.pointerId||drag.kind==="connect")return;
+  if(!graph||!drag||drag.pointer!==e.pointerId||drag.kind==="connect")return;
   const p=point(e,drag.matrix),dx=p.x-drag.start.x,dy=p.y-drag.start.y;
   if(!drag.moved&&Math.hypot(dx,dy)<4)return;
   drag.moved=true;
@@ -447,7 +401,7 @@ $("file").onchange=async e=>{
     if(file.size>2000000)throw Error("ファイルが大きすぎます。");
     const value=await file.text(),next=file.name.toLowerCase().endsWith(".json")?project(JSON.parse(value)):project({version:3,source:value});
     flush();if(!confirm("現在の図面を置き換えますか？"))return;
-    const before=snapshot();state=next;source.value=next.source;selection=null;connection=null;official=false;storageBlocked=false;remember(before);rebuild();
+    const before=snapshot();state=next;source.value=next.source;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
   }catch(error){status("status",error.message,true);}
 };
 $("save").onclick=()=>{flush();download("modelium.json","application/json",JSON.stringify(JSON.parse(snapshot()),null,2));};
@@ -471,7 +425,7 @@ document.addEventListener("keydown",e=>{
 try{const saved=localStorage.getItem(STORAGE_KEY);if(saved){state=project(JSON.parse(saved));lastSaved=saved;}}
 catch{storageBlocked=true;status("status","以前の自動保存を保護しています。JSON保存してください。",true);}
 source.value=state.source;rebuild();
-window.addEventListener("resize",()=>{if(graph&&!official){render();}});
+window.addEventListener("resize",()=>{if(graph){render();}});
 window.addEventListener("pagehide",flush);
 
 /** @brief Register the versioned offline shell on supported secure origins. */

@@ -1,9 +1,8 @@
-name: Verify offline Mermaid preview
+name: Verify offline editor
 on:
   push:
     branches:
       - main
-      - build/mermaid-11.16.1
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,9 +22,9 @@ jobs:
           node --test test/model.test.mjs
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
           npx playwright install chromium --with-deps
-      - name: Test offline without prior Mermaid rendering
+      - name: Test offline editing and source recovery
         run: |
           python3 -m http.server 8765 --bind 127.0.0.1 > /tmp/modelium-server.log 2>&1 &
           for i in $(seq 1 30); do curl --fail --silent http://127.0.0.1:8765/ > /dev/null && break; sleep 1; done
           curl --fail --silent http://127.0.0.1:8765/ > /dev/null
-          node test/offline-preview.test.mjs
+          node test/offline-editor.test.mjs

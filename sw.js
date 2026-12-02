@@ -12,7 +12,7 @@ self.addEventListener("install",event=>{
 
 self.addEventListener("activate",event=>{
   // Only remove this application's obsolete caches, not other GitHub Pages apps.
-  event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith(CACHE_PREFIX)&&key!==CACHE_NAME).map(key=>caches.delete(key)))));
+  event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>(key.startsWith(CACHE_PREFIX)&&key!==CACHE_NAME)||key.startsWith("modelium-legacy-shell-")).map(key=>caches.delete(key)))));
 });
 
 self.addEventListener("fetch",event=>{

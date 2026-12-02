@@ -59,7 +59,7 @@ function routeMap(value){
  * @return Next project.
  */
 function project(value){
-  if(!value||value.version!==3||typeof value.source!=="string"||value.source.length>MAX_SOURCE)throw Error("Ver.2形式のJSONではありません。旧版のJSONは旧版で開いてください。");
+  if(!value||value.version!==3||typeof value.source!=="string"||value.source.length>MAX_SOURCE)throw Error("Ver.2形式のJSONではありません。Ver.1形式の図面は読み込めません。");
   return {source:value.source,positions:coordinates(value.positions,true),labels:coordinates(value.labels),routes:routeMap(value.routes)};
 }
 /** @brief Serialize the working state for undo and persistence.
@@ -647,9 +647,19 @@ source.value=state.source;rebuild();
 window.addEventListener("resize",()=>{if(graph){viewport();}});
 window.addEventListener("pagehide",()=>{finishInline(true);flush();});
 
-/** @brief Register the versioned offline shell on supported secure origins. */
-function registerOfflineSupport(){
+/** @brief Register offline support and retire the old editor's worker without changing saved drawings. */
+async function registerOfflineSupport(){
   if(!("serviceWorker" in navigator)||!window.isSecureContext)return;
-  navigator.serviceWorker.register("./sw.js",{scope:"./",updateViaCache:"none"}).catch(error=>console.warn("Offline support:",error));
+  try{
+    const registration=await navigator.serviceWorker.register("./sw.js",{scope:"./",updateViaCache:"none"});
+    const legacyScope=new URL("legacy/",registration.scope).href;
+    for(const old of await navigator.serviceWorker.getRegistrations()){
+      if(old.scope===legacyScope){
+        await old.unregister();
+      }
+    }
+  }catch(error){
+    console.warn("Offline support:",error);
+  }
 }
 registerOfflineSupport();

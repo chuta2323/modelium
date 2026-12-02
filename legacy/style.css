@@ -1,0 +1,87 @@
+/** @file style.css @brief Technical dark workspace with a neutral drawing canvas. */
+:root {
+  color-scheme:dark;
+  --accent:#ff9b4a;
+  --bg:#10151e;
+  --surface:#19222e;
+  --field:#131c27;
+  --hover:#263343;
+  --ink:#e5edf5;
+  --muted:#a2b1c2;
+  --line:#354556;
+  --canvas:#fff;
+  --signal:#7ddbd5;
+  --error:#ff9a91;
+}
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}header,nav,footer{display:flex;align-items:center;gap:6px;padding:8px 12px;flex-wrap:wrap}header{position:relative;background:var(--bg);border-bottom:1px solid var(--line)}h1{font-size:28px;font-weight:720;letter-spacing:-1px;margin:0}h1 span{color:var(--accent)}.brand{display:flex;align-items:baseline;gap:12px;min-width:0}.subtitle{color:var(--muted);font-size:12px;letter-spacing:.02em;white-space:nowrap}.grow{flex:1}button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);background:var(--surface);border-radius:4px;padding:8px}button{cursor:pointer;min-height:38px}input,select,textarea{background:var(--field)}button:hover:not(:disabled){border-color:var(--accent)}button[aria-pressed=true],button[aria-current=true]{border-color:var(--accent);box-shadow:inset 0 -2px var(--accent)}button:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}nav{background:var(--surface);border-bottom:1px solid var(--line)}.workspace{position:relative;display:flex;flex:1;min-height:0}.panel{width:228px;background:var(--surface);padding:12px;overflow:auto;flex:none;scrollbar-color:var(--line) var(--surface)}.left{border-right:1px solid var(--line)}h2{font-size:12px;font-weight:650;letter-spacing:.045em;color:var(--ink);margin:0 0 10px;padding-left:8px;border-left:2px solid var(--accent)}.panel p{font-size:12px;color:var(--muted)}#palette{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:18px}#palette button{min-height:64px;display:flex;align-items:center;justify-content:center;flex-direction:column;font-size:11px;padding:4px;background:var(--field);border-color:var(--line)}#palette button:hover{background:var(--hover);border-color:var(--accent)}#palette svg{width:48px;height:32px;pointer-events:none}
+/* Recolor only palette previews. Document SVG and exported artwork stay neutral. */
+#palette svg [fill="white"]{fill:var(--surface)}
+#palette svg [stroke="#333"]{stroke:var(--ink)}
+#palette svg [fill="#333"]{fill:var(--ink)}
+#palette svg [fill="#252525"]{fill:var(--ink)}#edgeType,#paletteType{width:100%;min-height:38px}#paletteType{margin-bottom:10px}#paletteNotice{margin:6px 0 10px}#surface{position:relative;flex:1;min-width:0;overflow:hidden;background:var(--canvas)}#canvas{width:100%;height:100%;display:block;touch-action:none;user-select:none}.node{cursor:move}.edge{cursor:pointer}.port{cursor:crosshair}.resize{cursor:nwse-resize}label{display:block;margin:10px 0;color:var(--muted);font-size:12px}label input,label select,label textarea{display:block;width:100%;margin-top:4px}textarea{min-height:80px;resize:vertical}footer{background:var(--bg);border-top:1px solid var(--line);flex-wrap:nowrap;overflow:auto}#status{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}[hidden]{display:none!important}
+@media(max-width:760px){.brand{flex-direction:column;align-items:flex-start;gap:0}.subtitle{font-size:10px;letter-spacing:0}.panel{position:absolute;top:0;bottom:0;z-index:2;box-shadow:0 4px 15px #0003}.left{left:0}header,nav,footer{padding:6px;gap:4px}button{min-height:44px}footer{padding:3px 8px}h1{font-size:23px}}
+
+/* Compact icon controls; visible names remain on diagrams and form inputs. */
+.icon-button{width:40px;height:40px;min-width:40px;min-height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;border-color:transparent}
+.icon{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.icon-button:hover:not(:disabled){background:var(--hover);border-color:var(--line);color:var(--ink)}
+.icon-button[aria-pressed=true]{color:var(--accent);background:#34271e;border-color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
+.icon-button:disabled{opacity:.28}
+header,nav,footer{flex-wrap:nowrap}
+.tool-group{display:flex;align-items:center;gap:3px;flex:none}
+nav{overflow-x:auto;gap:8px;scrollbar-width:thin}
+nav .tool-group+.tool-group{border-left:1px solid var(--line);padding-left:8px}
+nav .tool-group:last-child{margin-left:auto}
+#zoom{min-width:58px;padding:5px;background:var(--field);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--ink)}
+
+footer{overflow:visible;padding:3px 12px;min-height:24px}
+#status{white-space:normal;font-size:11px;max-width:220px}
+#status:not(.error){color:var(--signal)}
+#status:not(.error):not(:empty)::before{content:"";display:inline-block;width:6px;height:6px;margin-right:6px;background:var(--signal);border-radius:50%;vertical-align:1px}
+#status.error{color:var(--error);font-weight:600}
+#paletteNotice:empty{display:none}
+/* The accent is restricted to interactive states and restrained trim. */
+header::before{content:"";position:absolute;top:0;left:12px;width:34px;height:2px;background:var(--accent);pointer-events:none}
+#properties{color:var(--muted)}
+#properties input,#properties textarea,#properties select{color:var(--ink)}
+@media(max-width:760px){
+  .icon-button{width:44px;height:44px;min-width:44px;min-height:44px}
+  header h1{white-space:nowrap}
+  header .tool-group{gap:1px}
+  nav .tool-group:last-child{margin-left:0}
+  #status.error{max-width:100%;overflow-wrap:anywhere}
+}
+@media(max-width:340px){header{flex-wrap:wrap}header .grow{display:none}header .tool-group{margin-left:auto}}
+
+/* In-place text editing uses native controls for IME, selection and keyboard input. */
+.inline-editor{position:absolute;z-index:1;margin:0;padding:1px 3px;border:1px solid #f97316;border-radius:2px;background:#fff;color:#252525;color-scheme:light;font-family:system-ui,sans-serif;resize:none;min-height:0;box-shadow:0 0 0 1px #f9731644;outline:none;overflow:auto}
+.inline-editor:focus-visible{outline:1px solid #f97316;outline-offset:0}
+#canvas:focus{outline:none}
+
+/* Direct manipulation of routed connectors. */
+#edgeRoute{width:100%;margin-top:6px;min-height:38px}
+.edge-handle{cursor:move}
+
+/* Outline connection ports. The resize grip sits outside the southeast port. */
+.port{cursor:crosshair}
+.port:hover{fill:#f97316}
+
+@media(max-width:480px){header{flex-wrap:wrap}header .grow{display:none}header .tool-group{margin-left:auto}.brand{flex:none}}
+
+/* Single, switchable sidebar and direct canvas manipulation. */
+.sidebar-tabs{display:flex;gap:4px;margin-bottom:14px}
+.sidebar-tabs button{display:flex;align-items:center;justify-content:center;flex:1;padding:5px;background:var(--field);min-width:0}
+.sidebar-tabs .icon{width:21px;height:21px;flex:none}
+.sidebar-tabs button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+#canvas{cursor:grab}
+#canvas:active{cursor:grabbing}
+@media(max-width:760px){#sidebar{width:min(228px,85vw)}}
+
+/* Connector labels can be selected and dragged independently of the route. */
+.edge-label{cursor:move;pointer-events:all}
+
+/* Clipboard feedback remains separate from document autosave state. */
+#copyStatus{font-size:11px;color:var(--signal);white-space:normal}
+#copyStatus:empty{display:none}
+
+.version{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}

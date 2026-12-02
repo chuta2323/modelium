@@ -1,0 +1,66 @@
+name: Prepare pinned Mermaid browser bundle
+on:
+  push:
+    branches:
+      - build/mermaid-11.16.1
+    paths:
+      - .github/workflows/prepare-mermaid.yml
+permissions:
+  contents: write
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch and verify official package
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          npm pack --json mermaid@11.16.1 --pack-destination "$work" > "$work/pack.json"
+          tar -xzf "$work/mermaid-11.16.1.tgz" -C "$work"
+          node -e 'const p=require(process.argv[1]);if(p.name!=="mermaid"||p.version!=="11.16.1")process.exit(1)' "$work/package/package.json"
+          mkdir -p vendor/mermaid-11.16.1
+          cp "$work/package/dist/mermaid.min.js" vendor/mermaid-11.16.1/
+          cp "$work/package/LICENSE" vendor/mermaid-11.16.1/
+          # Preserve accompanying notices and legal-comment files in the official distribution.
+          find "$work/package" -maxdepth 2 -type f \( -iname '*license*' -o -iname '*notice*' \) -print
+          find "$work/package/dist" -maxdepth 1 -type f \( -iname '*license*' -o -iname '*notice*' \) -exec cp {} vendor/mermaid-11.16.1/ \;
+          node --check vendor/mermaid-11.16.1/mermaid.min.js
+          node -e 'const fs=require("fs"),crypto=require("crypto"),p=JSON.parse(fs.readFileSync(process.argv[1]))[0],file="vendor/mermaid-11.16.1/mermaid.min.js";fs.writeFileSync("vendor/mermaid-11.16.1/provenance.json",JSON.stringify({name:p.name,version:p.version,integrity:p.integrity,sha256:crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")},null,2)+"\n")' "$work/pack.json"
+          # Record licenses for the installed dependency tree as well as the prebuilt bundle.
+          cd "$work"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact mermaid@11.16.1
+          cd "$GITHUB_WORKSPACE"
+          node - "$work/node_modules" <<'NODE'
+          const fs=require('node:fs'),path=require('node:path');
+          const root=process.argv[2],out='vendor/mermaid-11.16.1/THIRD-PARTY-NOTICES.txt';
+          const seen=new Set(),sections=[];
+          function scan(dir){
+            if(!fs.existsSync(dir))return;
+            for(const name of fs.readdirSync(dir)){
+              if(name.startsWith('.'))continue;
+              const p=path.join(dir,name);
+              if(name.startsWith('@')){scan(p);continue;}
+              const manifest=path.join(p,'package.json');
+              if(!fs.existsSync(manifest))continue;
+              const pkg=JSON.parse(fs.readFileSync(manifest,'utf8')),key=pkg.name+'@'+pkg.version;
+              if(!seen.has(key)){
+                seen.add(key);
+                const notices=fs.readdirSync(p).filter(n=>/^(licen[cs]e|copying|notice|copyright)([._-].*)?$/i.test(n)&&fs.statSync(path.join(p,n)).isFile());
+                sections.push(key+' | '+JSON.stringify(pkg.license??'See upstream')+'\n'+notices.map(n=>n+'\n'+fs.readFileSync(path.join(p,n),'utf8')).join('\n'));
+              }
+              scan(path.join(p,'node_modules'));
+            }
+          }
+          scan(root);
+          fs.writeFileSync(out,'Mermaid npm dependency license notices (includes dependencies not necessarily present in the browser bundle).\n\n'+sections.sort().join('\n\n----------\n\n')+'\n');
+          NODE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vendor/mermaid-11.16.1
+          git commit -m "Vendor official Mermaid 11.16.1 browser bundle"
+          git push origin HEAD:build/mermaid-11.16.1

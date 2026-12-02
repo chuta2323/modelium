@@ -1,12 +1,13 @@
 /** @file app.mjs @brief Mermaid source editing, direct manipulation, persistence and export. */
-import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.0.2";
-import {snap,size,autoLayout,route,midpoint} from "./layout.mjs?v=2.0.2";
+import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.1.0";
+import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.1.0";
 const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface");
-let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null)},graph=null,selection=null,connection=null,drag=null;
+let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)},graph=null,selection=null,connection=null,drag=null;
 let undo=[],redo=[],timer=null,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
+let view={x:0,y:0,scale:1},inline=null;
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
  * @param [in] attrs Attributes.
@@ -26,13 +27,30 @@ function svg(tag,attrs={},value=""){
 function status(id,value,error=false){$(id).textContent=value;$(id).classList.toggle("error",error);}
 /** @brief Validate layout coordinates from an imported project.
  * @param [in] value Coordinate map.
+ * @param [in] dimensions Include optional dimensions.
  * @return Safe coordinate map.
  */
-function coordinates(value){
+function coordinates(value,dimensions=false){
   const out=Object.create(null);
   if(!value||typeof value!=="object"||Array.isArray(value))return out;
   for(const [id,p] of Object.entries(value).slice(0,1000)){
-    if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(id)&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<=MAX_COORD&&Math.abs(p.y)<=MAX_COORD){out[id]={x:p.x,y:p.y};}
+    if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(id)&&p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<=MAX_COORD&&Math.abs(p.y)<=MAX_COORD){out[id]={x:p.x,y:p.y};if(dimensions&&Number.isFinite(p.w)&&Number.isFinite(p.h)&&p.w>=40&&p.h>=40&&p.w<=4000&&p.h<=4000){out[id].w=p.w;out[id].h=p.h;}}
+  }
+  return out;
+}
+/** @brief Validate optional connector geometry.
+ * @param [in] value Connector metadata.
+ * @return Valid route map.
+ */
+function routeMap(value){
+  const out=Object.create(null);
+  if(!value||typeof value!=="object")return out;
+  for(const [id,r] of Object.entries(value).slice(0,600)){
+    if(!/^e\d+$/.test(id)||!r||typeof r!=="object")continue;
+    const item={mode:r.mode==="straight"?"straight":"orthogonal"};
+    for(const key of ["fromPort","toPort"]){if(typeof r[key]==="string"&&/^(nw|n|ne|e|se|s|sw|w|[vm][0-3])$/.test(r[key])){item[key]=r[key];}}
+    if(Array.isArray(r.points)){item.points=r.points.slice(0,100).filter(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.x)<=MAX_COORD&&Math.abs(p.y)<=MAX_COORD).map(p=>({x:p.x,y:p.y}));}
+    out[id]=item;
   }
   return out;
 }
@@ -42,7 +60,7 @@ function coordinates(value){
  */
 function project(value){
   if(!value||value.version!==3||typeof value.source!=="string"||value.source.length>MAX_SOURCE)throw Error("Ver.2形式のJSONではありません。旧版のJSONは旧版で開いてください。");
-  return {source:value.source,positions:coordinates(value.positions),labels:coordinates(value.labels)};
+  return {source:value.source,positions:coordinates(value.positions,true),labels:coordinates(value.labels),routes:routeMap(value.routes)};
 }
 /** @brief Serialize the working state for undo and persistence.
  * @return State snapshot.
@@ -88,7 +106,8 @@ function rectangles(){
   const layout=autoLayout(graph),map=new Map();
   for(const n of graph.nodes){
     const p=Object.hasOwn(state.positions,n.id)?state.positions[n.id]:layout.get(n.id);
-    map.set(n.id,{...p,...size(n,graph.type),node:n,y:graph.type==="sequence"?40:p.y});
+    const natural=size(n,graph.type),fixed=["start","end"].includes(n.kind);
+    map.set(n.id,{...p,w:fixed?natural.w:Math.max(natural.w,p.w??0),h:fixed||graph.type==="sequence"?natural.h:Math.max(natural.h,p.h??0),node:n,y:graph.type==="sequence"?40:p.y});
   }
   return map;
 }
@@ -143,8 +162,16 @@ function nodeGraphic(r,interactive){
   }
   if(n.kind==="decision"||n.kind==="io"){write(g,x+w/2,y+h/2+5,n.label);}
   if(interactive){
-    const port=svg("circle",{cx:x+w+8,cy:y+h/2,r:6,fill:"white",stroke:"#f97316","stroke-width":2,class:"port","data-port":n.id});
-    g.append(port);
+    if(chosen){g.setAttribute("data-active","true");}
+    for(const [id,p] of Object.entries(ports(r))){
+      g.append(svg("circle",{cx:p.x,cy:p.y,r:5,fill:"white",stroke:"#f97316","stroke-width":1.5,class:"port","data-port":n.id,"data-port-id":id}));
+    }
+    if(chosen&&!["start","end"].includes(n.kind)&&graph.type!=="sequence"){
+      for(const [corner,dx,dy] of [["nw",0,0],["ne",1,0],["se",1,1],["sw",0,1]]){
+        const px=x+w*dx+(dx?12:-12),py=y+h*dy+(dy?12:-12);
+        g.append(svg("rect",{x:px-4,y:py-4,width:8,height:8,fill:"white",stroke:"#f97316",class:"resize-handle","data-resize":corner}));
+      }
+    }
   }
   return g;
 }
@@ -159,10 +186,10 @@ function draw(parent,interactive){
   if(sequence){
     for(const r of map.values()){content.append(svg("line",{x1:r.x+r.w/2,x2:r.x+r.w/2,y1:r.y+r.h,y2:Math.max(220,190+graph.edges.length*60),stroke:"#777","stroke-dasharray":"6 4"}));}
   }
-  const labels=[];
+  const labels=[],handles=[];
   graph.edges.forEach((e,i)=>{
     const a=map.get(e.from),b=map.get(e.to);if(!a||!b)return;
-    const points=route(a,b,sequence,i),coords=points.map(p=>p.x+","+p.y).join(" "),chosen=interactive&&selection?.kind==="edge"&&selection.id===e.id;
+    const geometry=state.routes[e.id]??{},points=route(a,b,sequence,i,geometry),coords=points.map(p=>p.x+","+p.y).join(" "),chosen=interactive&&selection?.kind==="edge"&&selection.id===e.id;
     const attrs={points:coords,fill:"none",stroke:chosen?"#f97316":"#333","stroke-width":chosen?2.5:e.op==="==>"?3:1.5,"stroke-linejoin":"round"};
     if(e.op.includes("..")||e.op==="-.->"||e.op==="-->>"||e.op==="--)"){attrs["stroke-dasharray"]="6 4";}
     if(e.op.includes("<|")){attrs["marker-start"]="url(#triangle)";}
@@ -173,6 +200,15 @@ function draw(parent,interactive){
     const g=svg("g",interactive?{class:"edge","data-edge":e.id}:{});
     if(interactive){g.append(svg("polyline",{points:coords,fill:"none",stroke:"transparent","stroke-width":16}));}
     g.append(svg("polyline",attrs));content.append(g);
+    if(chosen&&!sequence){
+      const manual=geometry.points??[];
+      manual.forEach((p,index)=>handles.push(svg("rect",{x:p.x-4,y:p.y-4,width:8,height:8,fill:"white",stroke:"#f97316",class:"bend-handle","data-bend":e.id,"data-index":index})));
+      for(let j=1;j<points.length;j++){
+        if(Math.hypot(points[j].x-points[j-1].x,points[j].y-points[j-1].y)<24)continue;
+        const p={x:(points[j].x+points[j-1].x)/2,y:(points[j].y+points[j-1].y)/2};
+        handles.push(svg("circle",{cx:p.x,cy:p.y,r:4,fill:"white",stroke:"#f97316",class:"bend-handle","data-insert-bend":e.id,"data-index":j-1}));
+      }
+    }
     if(e.label){
       const p=midpoint(points),offset=Object.hasOwn(state.labels,e.id)?state.labels[e.id]:{x:0,y:0};
       const text=svg("text",{x:p.x+offset.x,y:p.y-9+offset.y,fill:"#252525","font-size":13,"text-anchor":"middle","font-family":"system-ui,sans-serif",stroke:"white","stroke-width":4,"paint-order":"stroke",...(interactive?{"data-edge":e.id,"data-label":e.id,class:"edge-label"}:{})},e.label);
@@ -180,27 +216,48 @@ function draw(parent,interactive){
     }
   });
   for(const r of map.values()){content.append(nodeGraphic(r,interactive));}
-  content.append(...labels);parent.append(content);return content;
+  content.append(...labels,...handles);parent.append(content);return content;
 }
-/** @brief Redraw the editable canvas and keep its full bounds reachable.
- */
+/** @brief Update the independent viewport and grid. */
+function viewport(){
+  const w=Math.max(1,surface.clientWidth),h=Math.max(1,surface.clientHeight);
+  canvas.setAttribute("viewBox",[view.x,view.y,w/view.scale,h/view.scale].join(" "));
+  canvas.setAttribute("width",w);canvas.setAttribute("height",h);
+  canvas.style.backgroundSize=(20*view.scale)+"px "+(20*view.scale)+"px";
+  canvas.style.backgroundPosition=(-view.x*view.scale)+"px "+(-view.y*view.scale)+"px";
+  $("zoom").textContent=Math.round(view.scale*100)+"%";
+}
+/** @brief Redraw the diagram without changing its viewport. */
 function render(){
   if(!graph)return;
-  const content=draw(canvas,true),box=content.getBBox();
-  const left=Math.min(0,box.x-40),top=Math.min(0,box.y-40),w=Math.max(surface.clientWidth,box.x+box.width+60-left,360),h=Math.max(surface.clientHeight,box.y+box.height+60-top,300);
-  canvas.setAttribute("viewBox",[left,top,w,h].join(" "));canvas.setAttribute("width",w);canvas.setAttribute("height",h);
+  draw(canvas,true);viewport();
+  if(drag?.kind==="connect"&&drag.end){
+    const r=rectangles().get(drag.id),p=r&&ports(r)[drag.port];
+    if(p){canvas.append(svg("polyline",{points:p.x+","+p.y+" "+drag.end.x+","+drag.end.y,fill:"none",stroke:"#f97316","stroke-width":1.6,"stroke-dasharray":"5 3","pointer-events":"none"}));}
+  }
+}
+/** @brief Zoom around a local viewport coordinate.
+ * @param [in] scale Requested zoom.
+ * @param [in] x Screen x.
+ * @param [in] y Screen y.
+ */
+function zoomAt(scale,x=surface.clientWidth/2,y=surface.clientHeight/2){
+  if(!graph||drag)return;
+  const next=Math.max(.25,Math.min(4,scale));
+  view.x+=x/view.scale-x/next;view.y+=y/view.scale-y/next;view.scale=next;viewport();
 }
 /** @brief Synchronize editing affordances and current selection.
  */
 function controls(){
   const editable=!!graph,type=detectType(state.source);
-  if(type){$("type").value=type;options("nodeType",NODE_TYPES[type]);options("edgeType",EDGE_TYPES[type]);}
-  for(const id of ["add","connect","reset"]){$(id).disabled=!editable;}
+  if(type){$("type").value=type;palette(type);options("edgeType",EDGE_TYPES[type]);}
+  for(const button of $("palette").querySelectorAll("button")){button.disabled=!editable;}
+  $("reset").disabled=!editable;
+  $("duplicate").disabled=!editable||selection?.kind!=="node"||["start","end"].includes(graph?.nodes.find(n=>n.id===selection?.id)?.kind);
   $("remove").disabled=!editable||!selection;
   $("svgSave").disabled=!graph||!graph.nodes.length;$("pngCopy").disabled=!graph||!graph.nodes.length||copying;
   $("undo").disabled=!undo.length;$("redo").disabled=!redo.length;
-  $("connect").setAttribute("aria-pressed",String(connection!==null));
-  canvas.hidden=!editable;
+  canvas.toggleAttribute("hidden",!editable);
   $("invalidDrawing").hidden=editable;
   const item=selection&&graph?(selection.kind==="node"?graph.nodes:graph.edges).find(n=>n.id===selection.id):null;
   $("inspector").hidden=!editable||!item;
@@ -208,6 +265,7 @@ function controls(){
     $("label").value=item.label;$("label").disabled=["start","end"].includes(item.kind);
     $("membersBox").hidden=!(graph.type==="class"&&selection.kind==="node");
     $("members").value=(item.members??[]).join("\n");
+    $("routeBox").hidden=selection.kind!=="edge"||graph.type==="sequence";$("edgeRoute").value=state.routes[item.id]?.mode??"orthogonal";
   }
 }
 /** @brief Reparse without dropping unsupported Mermaid constructs.
@@ -216,7 +274,7 @@ function rebuild(){
   try{
     graph=parse(state.source);
     if(selection&&!(selection.kind==="node"?graph.nodes:graph.edges).some(n=>n.id===selection.id)){selection=null;}
-    canvas.hidden=false;render();
+    canvas.removeAttribute("hidden");render();
     status("codeStatus","双方向同期 · 基本構文");
   }catch(error){
     graph=null;selection=null;connection=null;drag=null;lastTap=null;
@@ -233,11 +291,11 @@ function flush(){
   const before=snapshot(),oldType=detectType(state.source),newType=detectType(source.value);
   if(source.value.length>MAX_SOURCE){status("codeStatus","コードは10万文字までです。",true);source.value=state.source;return;}
   state.source=source.value;
-  if(oldType!==newType){state.positions=Object.create(null);state.labels=Object.create(null);}
+  if(oldType&&newType&&oldType!==newType){state.positions=Object.create(null);state.labels=Object.create(null);state.routes=Object.create(null);}
   // Edge IDs are positional in Mermaid; retain offsets only for unchanged relations.
   try{
     const next=parse(state.source),old=graph;
-    if(old){const mapped=Object.create(null),used=new Set();for(const e of next.edges){const match=old.edges.find(x=>!used.has(x.id)&&x.from===e.from&&x.to===e.to&&x.op===e.op&&x.label===e.label);if(match){used.add(match.id);if(Object.hasOwn(state.labels,match.id)){mapped[e.id]=state.labels[match.id];}}}state.labels=mapped;}
+    if(old){const mapped=Object.create(null),geometry=Object.create(null),used=new Set();for(const e of next.edges){const match=old.edges.find(x=>!used.has(x.id)&&x.from===e.from&&x.to===e.to&&x.op===e.op&&x.label===e.label);if(match){used.add(match.id);if(Object.hasOwn(state.labels,match.id)){mapped[e.id]=state.labels[match.id];}if(Object.hasOwn(state.routes,match.id)){geometry[e.id]=state.routes[match.id];}}}state.labels=mapped;state.routes=geometry;}
   }catch{}
   remember(before);rebuild();
 }
@@ -248,6 +306,7 @@ function edit(change){
   flush();if(!graph)return;
   const before=snapshot(),next=structuredClone(graph);
   try{
+    for(const [id,r] of rectangles()){if(!Object.hasOwn(state.positions,id)){state.positions[id]={x:r.x,y:r.y};}}
     change(next);
     const code=serialize(next);parse(code);
     state.source=code;source.value=code;remember(before);rebuild();
@@ -258,11 +317,13 @@ function edit(change){
 /** @brief Connect two nodes in the current diagram.
  * @param [in] from Source ID.
  * @param [in] to Destination ID.
+ * @param [in] fromPort Source port.
+ * @param [in] toPort Target port.
  */
-function connect(from,to){
+function connect(from,to,fromPort,toPort){
   if(!from||!to||!graph)return;
   if(graph.type==="state"&&(from==="__end"||to==="__start")){status("status","開始へ入る線・終了から出る線は追加できません。",true);return;}
-  edit(g=>{g.edges.push({id:"e"+g.edges.length,from,to,op:$("edgeType").value,label:g.type==="sequence"?"message":""});});
+  edit(g=>{const id="e"+g.edges.length;g.edges.push({id,from,to,op:$("edgeType").value,label:g.type==="sequence"?"message":""});if(g.type!=="sequence"){state.routes[id]={mode:"orthogonal",fromPort,toPort};}selection={kind:"edge",id};});
   connection=null;controls();
 }
 /** @brief Convert a screen pointer to SVG coordinates.
@@ -292,7 +353,7 @@ function remove(){
     if(selected.kind==="node"){
       g.nodes=g.nodes.filter(n=>n.id!==selected.id);g.edges=g.edges.filter(e=>e.from!==selected.id&&e.to!==selected.id);delete state.positions[selected.id];
     }else{g.edges=g.edges.filter(e=>e.id!==selected.id);}
-    const offsets={};g.edges.forEach((e,i)=>{if(Object.hasOwn(state.labels,e.id)){offsets["e"+i]=state.labels[e.id];}e.id="e"+i;});state.labels=offsets;selection=null;
+    const offsets=Object.create(null),geometry=Object.create(null);g.edges.forEach((e,i)=>{if(Object.hasOwn(state.labels,e.id)){offsets["e"+i]=state.labels[e.id];}if(Object.hasOwn(state.routes,e.id)){geometry["e"+i]=state.routes[e.id];}e.id="e"+i;});state.labels=offsets;state.routes=geometry;selection=null;
   });
 }
 /** @brief Download generated text without transmitting data.
@@ -339,24 +400,66 @@ $("type").onchange=()=>{const type=$("type").value;flush();if(detectType(state.s
  * @param [in] type Diagram type.
  */
 function newDrawing(type){
-  const before=snapshot();state={source:example(type),positions:Object.create(null),labels:Object.create(null)};source.value=state.source;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
+  const before=snapshot();state={source:TYPES[type][1]+"\n",positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)};view={x:0,y:0,scale:1};source.value=state.source;selection=null;connection=null;storageBlocked=false;remember(before);rebuild();
 }
 $("new").onclick=()=>{flush();if(confirm("新しい図面を作成しますか？")){newDrawing($("type").value);}};
 $("undo").onclick=()=>restore(undo,redo);$("redo").onclick=()=>restore(redo,undo);
-$("add").onclick=()=>{
+/** @brief Add a supported shape at a world coordinate or the viewport center.
+ * @param [in] kind Node type.
+ * @param [in] location Optional world coordinate.
+ */
+function addNode(kind,location){
   edit(g=>{
-    const kind=$("nodeType").value,id=newId(g,kind);
+    const id=newId(g,kind),node={id,kind,label:NODE_TYPES[g.type][kind],members:[]};
     if(["start","end"].includes(kind)){
       const other=g.nodes.find(n=>n.kind==="state");if(!other)throw Error("先に状態を追加してください。");
-      g.nodes.push({id,kind,label:NODE_TYPES[g.type][kind],members:[]});
       g.edges.push({id:"e"+g.edges.length,from:kind==="start"?id:other.id,to:kind==="start"?other.id:id,op:"-->",label:""});
-    }else{g.nodes.push({id,kind,label:NODE_TYPES[g.type][kind],members:[]});}
-    selection={kind:"node",id};
+    }
+    const dims=size(node,g.type),map=rectangles();
+    let x=snap((location?.x??view.x+surface.clientWidth/(2*view.scale))-dims.w/2),y=snap((location?.y??view.y+surface.clientHeight/(2*view.scale))-dims.h/2);
+    if(g.type==="sequence"){
+      x=snap(Math.max(x,...[...map.values()].map(r=>r.x+r.w+60)));y=40;
+    }else if(!location){
+      while([...map.values()].some(r=>x<r.x+r.w+10&&x+dims.w+10>r.x&&y<r.y+r.h+10&&y+dims.h+10>r.y)){x+=20;y+=20;}
+    }
+    g.nodes.push(node);state.positions[id]={x:clamp(x),y:clamp(y)};selection={kind:"node",id};
   });
-};
-$("connect").onclick=()=>{flush();if(!graph)return;connection=connection===null?"":null;status("status",connection===null?"接続を終了":"接続元と接続先の図形を順にクリック");controls();};
+}
+/** @brief Show the shape palette for the current diagram type.
+ * @param [in] type Diagram type.
+ */
+function palette(type){
+  const panel=$("palette");if(panel.dataset.type===type)return;
+  panel.dataset.type=type;
+  panel.replaceChildren(...Object.entries(NODE_TYPES[type]).map(([kind,name])=>{
+    const button=document.createElement("button");button.type="button";button.draggable=true;button.dataset.kind=kind;button.title=name;button.setAttribute("aria-label",name);
+    const icon=svg("svg",{viewBox:"0 0 64 42","aria-hidden":"true"}),attrs={fill:"none",stroke:"currentColor","stroke-width":1.8};
+    if(kind==="decision"){icon.append(svg("path",{d:"M32 3 60 21 32 39 4 21Z",...attrs}));}
+    else if(kind==="io"){icon.append(svg("path",{d:"M12 7H60L52 35H4Z",...attrs}));}
+    else if(kind==="start"||kind==="end"){icon.append(svg("circle",{cx:32,cy:21,r:11,...attrs,fill:kind==="start"?"currentColor":"none"}));if(kind==="end"){icon.append(svg("circle",{cx:32,cy:21,r:7,fill:"currentColor"}));}}
+    else if(kind==="actor"){icon.append(svg("circle",{cx:32,cy:10,r:5,...attrs}),svg("path",{d:"M32 15v12 M20 21h24 M32 27l-10 12 M32 27l10 12",...attrs}));}
+    else{icon.append(svg("rect",{x:4,y:6,width:56,height:30,rx:["terminal","state"].includes(kind)?12:0,...attrs}));if(kind==="class"){icon.append(svg("path",{d:"M4 17H60M4 26H60",...attrs}));}}
+    const caption=document.createElement("span");caption.textContent=name;button.append(icon,caption);
+    button.onclick=()=>addNode(kind);
+    button.addEventListener("dragstart",event=>{event.dataTransfer.setData("application/x-modelium-shape",kind);event.dataTransfer.effectAllowed="copy";});
+    return button;
+  }));
+}
+/** @brief Duplicate a selected node without duplicating its relations. */
+function duplicate(){
+  if(selection?.kind!=="node"||!graph)return;
+  const original=graph.nodes.find(n=>n.id===selection.id),r=rectangles().get(selection.id);
+  if(!original||["start","end"].includes(original.kind))return;
+  edit(g=>{
+    const id=newId(g,original.kind);g.nodes.push({...structuredClone(original),id});
+    state.positions[id]={x:snap(r.x+(g.type==="sequence"?r.w+60:40)),y:g.type==="sequence"?40:snap(r.y+40),w:r.w,h:r.h};selection={kind:"node",id};
+  });
+}
+$("duplicate").onclick=duplicate;
+canvas.addEventListener("dragover",e=>{if(graph&&e.dataTransfer.types.includes("application/x-modelium-shape")){e.preventDefault();e.dataTransfer.dropEffect="copy";}});
+canvas.addEventListener("drop",e=>{if(!graph)return;const kind=e.dataTransfer.getData("application/x-modelium-shape");if(Object.hasOwn(NODE_TYPES[graph.type],kind)){e.preventDefault();addNode(kind,point(e));}});
 $("remove").onclick=remove;
-$("reset").onclick=()=>{flush();if(!graph)return;const before=snapshot();state.positions=Object.create(null);state.labels=Object.create(null);remember(before);render();controls();persist();};
+$("reset").onclick=()=>{flush();if(!graph)return;const before=snapshot();state.positions=Object.create(null);state.labels=Object.create(null);state.routes=Object.create(null);view={x:0,y:0,scale:1};remember(before);render();controls();persist();};
 $("apply").onclick=()=>{if(!selection)return;const selected=selection,value=$("label").value,members=$("members").value;edit(g=>{const item=(selected.kind==="node"?g.nodes:g.edges).find(n=>n.id===selected.id);if(!item)return;if(!["start","end"].includes(item.kind)){item.label=value;}if(g.type==="class"&&selected.kind==="node"){item.members=members.split(/\r?\n/).filter(Boolean);}});};
 canvas.addEventListener("pointerdown",e=>{
   if(e.button!==0||drag)return;

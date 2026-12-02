@@ -14,9 +14,9 @@ try{
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
   const cache=await page.evaluate(async()=>({
     keys:await caches.keys(),
-    entries:(await (await caches.open("modelium-shell-2.0.2")).keys()).map(request=>request.url)
+    entries:(await (await caches.open("modelium-shell-2.1.0")).keys()).map(request=>request.url)
   }));
-  assert.ok(cache.keys.includes("modelium-shell-2.0.2"));
+  assert.ok(cache.keys.includes("modelium-shell-2.1.0"));
   assert.equal(cache.entries.length,8);
   assert.ok(cache.entries.every(url=>!url.includes("/vendor/")&&!url.includes("/preview.html")));
   assert.equal(await page.locator("iframe,#officialView,#editView").count(),0);
@@ -31,14 +31,14 @@ try{
   for(const [source,expected] of diagrams){
     await page.locator("#source").fill(source);
     await page.locator("#canvas").getByText(expected,{exact:true}).first().waitFor({timeout:10000});
-    assert.equal(await page.locator("#add").isEnabled(),true);
+    assert.equal(await page.locator("#palette button").first().isEnabled(),true);
     console.log("PASS offline "+expected);
   }
   const unsupported="sequenceDiagram\n participant A\n participant B\n loop repeat\n A->>B: OfflineLoop\n end";
   await page.locator("#source").fill(unsupported);
   await page.locator("#invalidDrawing").waitFor({state:"visible"});
   assert.equal(await page.locator("#canvas").isVisible(),false);
-  assert.equal(await page.locator("#add").isEnabled(),false);
+  assert.equal(await page.locator("#palette button").first().isEnabled(),false);
   assert.equal(await page.locator("#svgSave").isEnabled(),false);
   assert.equal(await page.locator("#pngCopy").isEnabled(),false);
   assert.equal(await page.locator("#sourceSave").isEnabled(),true);
@@ -50,7 +50,7 @@ try{
   assert.equal(await page.locator("#source").inputValue(),unsupported);
   await page.locator("#source").fill(diagrams[0][0]);
   await page.locator("#canvas").getByText("OfflineFlow",{exact:true}).waitFor();
-  await page.locator("#add").click();
+  await page.locator("#palette button[data-kind=process]").click();
   assert.equal(await page.locator("#canvas [data-node]").count(),3);
   assert.match(await page.locator("#source").inputValue(),/N1\["処理"\]/);
   await page.locator("#undo").click();

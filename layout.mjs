@@ -59,18 +59,77 @@ export function autoLayout(graph){
   }
   return result;
 }
+
+/** @brief Return vertex and midpoint ports on the actual outline.
+ * @param [in] r Node rectangle.
+ * @return Map of stable port names and positions.
+ */
+export function ports(r){
+  const {x,y,w,h}=r,cx=x+w/2,cy=y+h/2,k=r.node?.kind;
+  const polygon=k==="decision"?[[cx,y],[x+w,cy],[cx,y+h],[x,cy]]:k==="io"?[[x+20,y],[x+w,y],[x+w-20,y+h],[x,y+h]]:null;
+  const p={};
+  if(polygon){
+    for(let i=0;i<4;i++){
+      const a=polygon[i],b=polygon[(i+1)%4];
+      p["v"+i]={x:a[0],y:a[1]};
+      p["m"+i]={x:(a[0]+b[0])/2,y:(a[1]+b[1])/2};
+    }
+    return p;
+  }
+  for(const [id,dx,dy] of [["nw",-1,-1],["n",0,-1],["ne",1,-1],["e",1,0],["se",1,1],["s",0,1],["sw",-1,1],["w",-1,0]]){
+    let px=cx+dx*w/2,py=cy+dy*h/2;
+    if(k==="start"||k==="end"){
+      const d=Math.hypot(dx,dy);px=cx+15*dx/d;py=cy+15*dy/d;
+    }else if((k==="terminal"||k==="state")&&dx&&dy){
+      const inset=Math.min(18,h/2)*(1-Math.SQRT1_2);px-=dx*inset;py-=dy*inset;
+    }
+    p[id]={x:px,y:py};
+  }
+  return p;
+}
+/** @brief Find the nearest outline port to a position.
+ * @param [in] r Node rectangle.
+ * @param [in] target Target point.
+ * @return Port name.
+ */
+export function nearestPort(r,target){
+  return Object.entries(ports(r)).reduce((best,[id,p])=>Math.hypot(p.x-target.x,p.y-target.y)<best.d?{id,d:Math.hypot(p.x-target.x,p.y-target.y)}:best,{id:"",d:Infinity}).id;
+}
+/** @brief Extend a fixed endpoint outside its outline along the dominant outward axis.
+ * @param [in] r Node rectangle.
+ * @param [in] p Port location.
+ * @return Escape point.
+ */
+function escapePort(r,p){
+  const dx=(p.x-r.x-r.w/2)/r.w,dy=(p.y-r.y-r.h/2)/r.h;
+  return Math.abs(dx)>=Math.abs(dy)?{x:dx>=0?r.x+r.w+20:r.x-20,y:p.y}:{x:p.x,y:dy>=0?r.y+r.h+20:r.y-20};
+}
+
 /** @brief Generate a polyline between two node rectangles or lifelines.
  * @param [in] a Source rectangle.
  * @param [in] b Target rectangle.
  * @param [in] sequence Whether this is a sequence diagram.
  * @param [in] index Message order.
+ * @param [in] geometry Optional fixed endpoints, route and bends.
  * @return Array of points.
  */
-export function route(a,b,sequence,index){
+export function route(a,b,sequence,index,geometry={}){
   const ax=a.x+a.w/2,ay=a.y+a.h/2,bx=b.x+b.w/2,by=b.y+b.h/2;
   if(sequence){
     const y=150+index*60;
     return ax===bx?[{x:ax,y},{x:ax+48,y},{x:ax+48,y:y+24},{x:ax,y:y+24}]:[{x:ax,y},{x:bx,y}];
+  }
+  if(geometry.fromPort||geometry.toPort||geometry.mode==="straight"||geometry.points?.length){
+    const ap=ports(a),bp=ports(b),start=ap[geometry.fromPort]??ap[nearestPort(a,{x:bx,y:by})],end=bp[geometry.toPort]??bp[nearestPort(b,{x:ax,y:ay})];
+    if(geometry.points?.length)return [start,...geometry.points,end];
+    if(geometry.mode==="straight"&&a!==b)return [start,end];
+    const first=escapePort(a,start),last=escapePort(b,end);
+    if(a===b){
+      const top=Math.min(a.y-40,first.y-20,last.y-20);
+      return [start,first,{x:first.x,y:top},{x:last.x,y:top},last,end];
+    }
+    const middleX=(first.x+last.x)/2;
+    return [start,first,{x:middleX,y:first.y},{x:middleX,y:last.y},last,end].filter((p,i,all)=>!i||p.x!==all[i-1].x||p.y!==all[i-1].y);
   }
   if(a===b)return [{x:a.x+a.w,y:ay},{x:a.x+a.w+40,y:ay},{x:a.x+a.w+40,y:a.y-30},{x:ax,y:a.y-30},{x:ax,y:a.y}];
   if(Math.abs(bx-ax)>Math.abs(by-ay)){

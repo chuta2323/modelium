@@ -1,0 +1,209 @@
+/** @file model.mjs @brief Conservative Mermaid parser and serializer for graphical editing. */
+export const TYPES={flow:["フローチャート","flowchart TD"],class:["クラス図","classDiagram"],state:["ステートマシン図","stateDiagram-v2"],sequence:["シーケンス図","sequenceDiagram"],usecase:["ユースケース図 (beta)","usecase-beta"]};
+export const NODE_TYPES={flow:{process:"処理",decision:"分岐",terminal:"開始・終了",io:"入出力"},class:{class:"クラス"},state:{state:"状態",start:"開始",end:"終了"},sequence:{participant:"参加者",actor:"アクター"},usecase:{usecase:"ユースケース",actor:"アクター"}};
+export const EDGE_TYPES={flow:{"-->":"矢印","---":"実線","-.->":"点線","==>":"太線"},class:{"-->":"有向関連","--":"関連","<|--":"汎化","..|>":"実現","..>":"依存","o--":"集約","*--":"合成","<|..":"実現（逆）","--|>":"汎化（逆）"},state:{"-->":"遷移"},sequence:{"->>":"同期メッセージ","-->>":"応答","-)":"非同期","--)":"非同期（点線）"},usecase:{"-->":"関連","--":"関連（無向）"}};
+const ID="[A-Za-z_][A-Za-z0-9_]*";
+const VALID_ID=new RegExp("^"+ID+"$");
+const HEADERS={flow:/^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)$/i,class:/^classDiagram$/,state:/^stateDiagram(?:-v2)?$/,sequence:/^sequenceDiagram$/,usecase:/^usecase-beta$/};
+const MAX_SOURCE=100000,MAX_NODES=250,MAX_EDGES=600;
+/** @brief Identify a supported header, including sources with frontmatter.
+ * @param [in] source Mermaid text.
+ * @return Diagram type or null.
+ */
+export function detectType(source) {
+  let front=false;
+  for(const raw of source.split(/\r?\n/)){
+    const line=raw.trim();
+    if(line==="---"){front=!front;continue;}
+    if(front||!line||line.startsWith("%%"))continue;
+    return Object.keys(HEADERS).find(k=>HEADERS[k].test(line))??null;
+  }
+  return null;
+}
+/** @brief Validate editable label text.
+ * @param [in] raw Label.
+ * @return Safe label.
+ */
+function text(raw){
+  const s=String(raw).trim();
+  if(/["\r\n;<>|{}\x00-\x1f]/.test(s)||s.includes("%%"))throw Error("GUI未対応の文字です。コードで編集してください。");
+  return s;
+}
+/** @brief Read a quoted or bare label.
+ * @param [in] raw Source label.
+ * @return Label.
+ */
+function label(raw){
+  const s=raw.trim();
+  return text(s.startsWith('"')&&s.endsWith('"')?s.slice(1,-1):s);
+}
+/** @brief Parse a basic flowchart node.
+ * @param [in] raw Node expression.
+ * @return Node descriptor.
+ */
+function flowNode(raw){
+  const m=raw.trim().match(new RegExp("^("+ID+")(.*)$"));
+  if(!m)throw Error("未対応の図形ID");
+  if(!m[2])return {id:m[1]};
+  for(const [kind,re] of [["terminal",/^\(\[(.+)\]\)$/],["decision",/^\{(.+)\}$/],["io",/^\[\/(.+)\/\]$/],["process",/^\[(.+)\]$/]]){
+    const x=m[2].match(re);
+    if(x)return {id:m[1],kind,label:label(x[1])};
+  }
+  throw Error("GUI未対応の図形構文");
+}
+/** @brief Recognize simple edge syntax for each diagram family.
+ * @param [in] type Diagram type.
+ * @param [in] line Statement.
+ * @return Edge descriptor or null.
+ */
+function edgeParts(type,line){
+  if(type==="flow"){
+    const m=line.match(/^(.*?)\s*(-->|---|-.->|==>)\s*(?:\|([^|]*)\|\s*)?(.+)$/);
+    return m?{a:flowNode(m[1]),b:flowNode(m[4]),op:m[2],label:label(m[3]??"")}:null;
+  }
+  const ops=Object.keys(EDGE_TYPES[type]).sort((a,b)=>b.length-a.length).map(x=>x.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,"\\$&")).join("|");
+  const token=type==="state"?ID+"|\\[\\*\\]":ID;
+  const m=line.match(new RegExp("^("+token+")\\s*("+ops+")\\s*("+token+")(?:\\s*:\\s*(.*))?$"));
+  if(!m)return null;
+  if(type==="sequence"&&m[4]===undefined)throw Error("メッセージ本文がありません。");
+  return {a:{id:m[1]==="[*]"?"__start":m[1]},b:{id:m[3]==="[*]"?"__end":m[3]},op:m[2],label:text(m[4]??"")};
+}
+/** @brief Parse only the lossless editable subset. Reject every unknown statement.
+ * @param [in] source Mermaid text.
+ * @return Graph.
+ */
+export function parse(source){
+  if(typeof source!=="string"||source.length>MAX_SOURCE)throw Error("コードが長すぎます。");
+  const type=detectType(source);
+  if(!type)throw Error("未対応の図種です。");
+  const graph={type,direction:"TD",nodes:[],edges:[],comments:[]},nodes=new Map(),lines=source.split(/\r?\n/);
+  let header=false,member=null;
+  const ensure=n=>{
+    if(!VALID_ID.test(n.id))throw Error("不正なID");
+    if(type==="state"&&["__start","__end"].includes(n.id)){
+      if(n.kind)throw Error("開始・終了用の予約IDです。");
+      n={id:n.id,kind:n.id==="__start"?"start":"end",label:n.id==="__start"?"開始":"終了"};
+    }
+    const old=nodes.get(n.id);
+    if(!old){
+      nodes.set(n.id,{id:n.id,kind:n.kind??Object.keys(NODE_TYPES[type])[0],label:n.label??n.id,members:[]});
+    }else if(n.kind){
+      old.kind=n.kind;old.label=n.label??n.id;
+    }
+    return nodes.get(n.id);
+  };
+  for(let i=0;i<lines.length;i++){
+    const line=lines[i].trim();
+    if(!line)continue;
+    try{
+      if(line.startsWith("%%")&&!line.startsWith("%%{")){
+        graph.comments.push(line);continue;
+      }
+      if(!header){
+        if(!HEADERS[type].test(line))throw Error("拡張設定はコード専用です。");
+        header=true;
+        if(type==="flow"){graph.direction=line.split(/\s+/)[1].toUpperCase();}
+        continue;
+      }
+      if(member){
+        if(line==="}"){member=null;continue;}
+        member.members.push(text(line));continue;
+      }
+      if(/^direction (TD|TB|BT|LR|RL)$/.test(line)&&["class","state","usecase"].includes(type)){
+        graph.direction=line.split(" ")[1];continue;
+      }
+      if(type==="class"){
+        const m=line.match(new RegExp("^class\\s+("+ID+")(?:\\s*\\[\"([^\"]*)\"\\])?\\s*(\\{)?$"));
+        if(m){const n=ensure({id:m[1],kind:"class",label:label(m[2]??m[1])});if(m[3]){member=n;}continue;}
+        const field=line.match(new RegExp("^("+ID+")\\s*:\\s*(.+)$"));
+        if(field){ensure({id:field[1]}).members.push(text(field[2]));continue;}
+      }
+      if(type==="state"){
+        const m=line.match(new RegExp('^state\\s+"([^"]+)"\\s+as\\s+('+ID+')$'));
+        if(m){ensure({id:m[2],kind:"state",label:label(m[1])});continue;}
+      }
+      if(type==="sequence"){
+        const m=line.match(new RegExp("^(participant|actor)\\s+("+ID+")(?:\\s+as\\s+(.+))?$"));
+        if(m){ensure({id:m[2],kind:m[1],label:text(m[3]??m[2])});continue;}
+      }
+      if(type==="usecase"){
+        const m=line.match(new RegExp('^(?:(actor)\\s+)?('+ID+')\\("([^"]*)"\\)$'));
+        if(m){ensure({id:m[2],kind:m[1]?"actor":"usecase",label:label(m[3])});continue;}
+      }
+      const edge=edgeParts(type,line);
+      if(edge){
+        if(type==="usecase"&&(!nodes.has(edge.a.id)||!nodes.has(edge.b.id)))throw Error("先に要素を宣言してください。");
+        const a=ensure(edge.a),b=ensure(edge.b);
+        graph.edges.push({id:"e"+graph.edges.length,from:a.id,to:b.id,op:edge.op,label:edge.label});continue;
+      }
+      if(type==="flow"){ensure(flowNode(line));continue;}
+      if(type==="state"&&VALID_ID.test(line)&&!["__start","__end"].includes(line)){ensure({id:line});continue;}
+      throw Error("GUI未対応の構文です。");
+    }catch(error){throw Error((i+1)+"行目: "+error.message);}
+  }
+  if(!header||member)throw Error("未完了の宣言です。");
+  graph.nodes=[...nodes.values()];
+  // State pseudo nodes are implicitly declared by transitions; normalize their order.
+  if(type==="state"){graph.nodes.sort((a,b)=>Number(a.kind!=="state")-Number(b.kind!=="state")||a.id.localeCompare(b.id));}
+  if(graph.nodes.length>MAX_NODES||graph.edges.length>MAX_EDGES)throw Error("GUI編集の要素数上限を超えています。");
+  return graph;
+}
+/** @brief Serialize the supported graph into basic Mermaid syntax.
+ * @param [in] graph Editable graph.
+ * @return Mermaid source.
+ */
+export function serialize(graph){
+  const {type}=graph,out=[type==="flow"?"flowchart "+graph.direction:TYPES[type][1],...graph.comments];
+  if(["class","state","usecase"].includes(type)&&graph.direction!=="TD"){out.push("  direction "+graph.direction);}
+  const id=x=>type==="state"&&["__start","__end"].includes(x)?"[*]":x;
+  for(const n of graph.nodes){
+    if(!VALID_ID.test(n.id)||!Object.hasOwn(NODE_TYPES[type],n.kind))throw Error("不正な図形");
+    const name=text(n.label),q='"'+name+'"';
+    if(type==="flow"){
+      out.push("  "+n.id+{process:"["+q+"]",decision:"{"+q+"}",terminal:"(["+q+"])",io:"[/"+q+"/]"}[n.kind]);
+    }else if(type==="class"){
+      out.push("  class "+n.id+(name===n.id?"":"["+q+"]"));
+      for(const m of n.members){out.push("  "+n.id+" : "+text(m));}
+    }else if(type==="state"){
+      if(n.kind==="state"){out.push("  state "+q+" as "+n.id);}
+    }else if(type==="sequence"){
+      out.push("  "+n.kind+" "+n.id+(name===n.id?"":" as "+name));
+    }else{
+      out.push("  "+(n.kind==="actor"?"actor ":"")+n.id+"("+q+")");
+    }
+  }
+  for(const e of graph.edges){
+    if(!Object.hasOwn(EDGE_TYPES[type],e.op))throw Error("不正な接続種類");
+    const name=text(e.label);
+    if(type==="flow"){
+      out.push("  "+e.from+" "+e.op+(name?"|"+name+"|":"")+" "+e.to);
+    }else if(type==="sequence"){
+      out.push("  "+e.from+e.op+e.to+": "+(name||"message"));
+    }else{
+      out.push("  "+id(e.from)+" "+e.op+" "+id(e.to)+(name?" : "+name:""));
+    }
+  }
+  return out.join("\n")+"\n";
+}
+/** @brief Allocate an unused node ID.
+ * @param [in] graph Diagram.
+ * @param [in] kind Node type.
+ * @return Identifier.
+ */
+export function newId(graph,kind){
+  if(graph.type==="state"&&["start","end"].includes(kind)){
+    const id="__"+kind;
+    if(graph.nodes.some(n=>n.id===id))throw Error("開始・終了は各1個までです。");
+    return id;
+  }
+  let i=1;
+  while(graph.nodes.some(n=>n.id==="N"+i)){i++;}
+  return "N"+i;
+}
+/** @brief Starter source for each diagram.
+ * @param [in] type Diagram type.
+ * @return Source.
+ */
+export function example(type){
+  return {flow:'flowchart TD\n  A(["開始"]) --> B{"判定"}\n  B -->|Yes| C["処理"]\n  B -->|No| D(["終了"])\n  C --> D\n',class:'classDiagram\n  class User\n  User : +name\n  User : +login()\n  class Service\n  Service : +authenticate()\n  User --> Service : uses\n',state:'stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running : start\n  Running --> Idle : stop\n  Idle --> [*]\n',sequence:'sequenceDiagram\n  actor User as 利用者\n  participant App as アプリ\n  participant DB\n  User->>App: 要求\n  App->>DB: 検索\n  DB-->>App: 結果\n  App-->>User: 応答\n',usecase:'usecase-beta\n  direction LR\n  actor User("利用者")\n  Login("ログイン")\n  View("閲覧")\n  User --> Login\n  User --> View\n'}[type]??"";
+}

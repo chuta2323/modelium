@@ -1,10 +1,10 @@
 /** @file model.mjs @brief Conservative Mermaid parser and serializer for graphical editing. */
-export const TYPES={flow:["フローチャート","flowchart TD"],class:["クラス図","classDiagram"],state:["ステートマシン図","stateDiagram-v2"],sequence:["シーケンス図","sequenceDiagram"],usecase:["ユースケース図 (beta)","usecase-beta"]};
-export const NODE_TYPES={flow:{process:"処理",decision:"分岐",terminal:"開始・終了",io:"入出力"},class:{class:"クラス"},state:{state:"状態",start:"開始",end:"終了"},sequence:{participant:"参加者",actor:"アクター"},usecase:{usecase:"ユースケース",actor:"アクター"}};
-export const EDGE_TYPES={flow:{"-->":"矢印","---":"実線","-.->":"点線","==>":"太線"},class:{"-->":"有向関連","--":"関連","<|--":"汎化","..|>":"実現","..>":"依存","o--":"集約","*--":"合成","<|..":"実現（逆）","--|>":"汎化（逆）"},state:{"-->":"遷移"},sequence:{"->>":"同期メッセージ","-->>":"応答","-)":"非同期","--)":"非同期（点線）"},usecase:{"-->":"関連","--":"関連（無向）"}};
+export const TYPES={flow:["フローチャート","flowchart TD"],class:["クラス図","classDiagram"],state:["ステートマシン図","stateDiagram-v2"],sequence:["シーケンス図","sequenceDiagram"]};
+export const NODE_TYPES={flow:{process:"処理",decision:"分岐",terminal:"開始・終了",io:"入出力"},class:{class:"クラス"},state:{state:"状態",start:"開始",end:"終了"},sequence:{participant:"参加者",actor:"アクター"}};
+export const EDGE_TYPES={flow:{"-->":"矢印","---":"実線","-.->":"点線","==>":"太線"},class:{"-->":"有向関連","--":"関連","<|--":"汎化","..|>":"実現","..>":"依存","o--":"集約","*--":"合成","<|..":"実現（逆）","--|>":"汎化（逆）"},state:{"-->":"遷移"},sequence:{"->>":"同期メッセージ","-->>":"応答","-)":"非同期","--)":"非同期（点線）"}};
 const ID="[A-Za-z_][A-Za-z0-9_]*";
 const VALID_ID=new RegExp("^"+ID+"$");
-const HEADERS={flow:/^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)$/i,class:/^classDiagram$/,state:/^stateDiagram(?:-v2)?$/,sequence:/^sequenceDiagram$/,usecase:/^usecase-beta$/};
+const HEADERS={flow:/^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)$/i,class:/^classDiagram$/,state:/^stateDiagram(?:-v2)?$/,sequence:/^sequenceDiagram$/};
 const MAX_SOURCE=100000,MAX_NODES=250,MAX_EDGES=600;
 /** @brief Identify a supported header, including sources with frontmatter.
  * @param [in] source Mermaid text.
@@ -47,7 +47,11 @@ function flowNode(raw){
   if(!m[2])return {id:m[1]};
   for(const [kind,re] of [["terminal",/^\(\[(.+)\]\)$/],["decision",/^\{(.+)\}$/],["io",/^\[\/(.+)\/\]$/],["process",/^\[(.+)\]$/]]){
     const x=m[2].match(re);
-    if(x)return {id:m[1],kind,label:label(x[1])};
+    if(x){
+      const value=label(x[1]);
+      if(/[\[\]]/.test(value)||/-->|---|==>|-\.->/.test(value))throw Error("GUI未対応の図形構文");
+      return {id:m[1],kind,label:value};
+    }
   }
   throw Error("GUI未対応の図形構文");
 }
@@ -109,7 +113,7 @@ export function parse(source){
         if(line==="}"){member=null;continue;}
         member.members.push(text(line));continue;
       }
-      if(/^direction (TD|TB|BT|LR|RL)$/.test(line)&&["class","state","usecase"].includes(type)){
+      if(/^direction (TD|TB|BT|LR|RL)$/.test(line)&&["class","state"].includes(type)){
         graph.direction=line.split(" ")[1];continue;
       }
       if(type==="class"){
@@ -126,13 +130,8 @@ export function parse(source){
         const m=line.match(new RegExp("^(participant|actor)\\s+("+ID+")(?:\\s+as\\s+(.+))?$"));
         if(m){ensure({id:m[2],kind:m[1],label:text(m[3]??m[2])});continue;}
       }
-      if(type==="usecase"){
-        const m=line.match(new RegExp('^(?:(actor)\\s+)?('+ID+')\\("([^"]*)"\\)$'));
-        if(m){ensure({id:m[2],kind:m[1]?"actor":"usecase",label:label(m[3])});continue;}
-      }
       const edge=edgeParts(type,line);
       if(edge){
-        if(type==="usecase"&&(!nodes.has(edge.a.id)||!nodes.has(edge.b.id)))throw Error("先に要素を宣言してください。");
         const a=ensure(edge.a),b=ensure(edge.b);
         graph.edges.push({id:"e"+graph.edges.length,from:a.id,to:b.id,op:edge.op,label:edge.label});continue;
       }
@@ -154,7 +153,7 @@ export function parse(source){
  */
 export function serialize(graph){
   const {type}=graph,out=[type==="flow"?"flowchart "+graph.direction:TYPES[type][1],...graph.comments];
-  if(["class","state","usecase"].includes(type)&&graph.direction!=="TD"){out.push("  direction "+graph.direction);}
+  if(["class","state"].includes(type)&&graph.direction!=="TD"){out.push("  direction "+graph.direction);}
   const id=x=>type==="state"&&["__start","__end"].includes(x)?"[*]":x;
   for(const n of graph.nodes){
     if(!VALID_ID.test(n.id)||!Object.hasOwn(NODE_TYPES[type],n.kind))throw Error("不正な図形");
@@ -168,8 +167,6 @@ export function serialize(graph){
       if(n.kind==="state"){out.push("  state "+q+" as "+n.id);}
     }else if(type==="sequence"){
       out.push("  "+n.kind+" "+n.id+(name===n.id?"":" as "+name));
-    }else{
-      out.push("  "+(n.kind==="actor"?"actor ":"")+n.id+"("+q+")");
     }
   }
   for(const e of graph.edges){
@@ -205,5 +202,5 @@ export function newId(graph,kind){
  * @return Source.
  */
 export function example(type){
-  return {flow:'flowchart TD\n  A(["開始"]) --> B{"判定"}\n  B -->|Yes| C["処理"]\n  B -->|No| D(["終了"])\n  C --> D\n',class:'classDiagram\n  class User\n  User : +name\n  User : +login()\n  class Service\n  Service : +authenticate()\n  User --> Service : uses\n',state:'stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running : start\n  Running --> Idle : stop\n  Idle --> [*]\n',sequence:'sequenceDiagram\n  actor User as 利用者\n  participant App as アプリ\n  participant DB\n  User->>App: 要求\n  App->>DB: 検索\n  DB-->>App: 結果\n  App-->>User: 応答\n',usecase:'usecase-beta\n  direction LR\n  actor User("利用者")\n  Login("ログイン")\n  View("閲覧")\n  User --> Login\n  User --> View\n'}[type]??"";
+  return {flow:'flowchart TD\n  A(["開始"]) --> B{"判定"}\n  B -->|Yes| C["処理"]\n  B -->|No| D(["終了"])\n  C --> D\n',class:'classDiagram\n  class User\n  User : +name\n  User : +login()\n  class Service\n  Service : +authenticate()\n  User --> Service : uses\n',state:'stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running : start\n  Running --> Idle : stop\n  Idle --> [*]\n',sequence:'sequenceDiagram\n  actor User as 利用者\n  participant App as アプリ\n  participant DB\n  User->>App: 要求\n  App->>DB: 検索\n  DB-->>App: 結果\n  App-->>User: 応答\n'}[type]??"";
 }

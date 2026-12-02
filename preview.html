@@ -1,23 +1,66 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{margin:0;padding:16px;background:white;color:#222;font:14px system-ui,sans-serif}#diagram{overflow:auto}#diagram svg{max-width:none!important;height:auto}#error{white-space:pre-wrap;color:#a32929}</style><div id="diagram"></div><div id="error" role="status"></div><script type="module">
-let mermaid=null,latest=0,queue=Promise.resolve();
+<!doctype html>
+<!-- @file preview.html @brief Network-isolated Mermaid renderer. -->
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<style>body{margin:0;padding:16px;background:white;color:#222;font:14px system-ui,sans-serif}#diagram{overflow:auto}#diagram svg{max-width:none!important;height:auto}#error{white-space:pre-wrap;color:#a32929}</style></head>
+<body><div id="diagram"></div><div id="error" role="status">Mermaidを読み込み中…</div><script>
+let mermaid=null,latest=0,queue=Promise.resolve(),initializing=false;
 const diagram=document.getElementById("diagram"),error=document.getElementById("error");
-window.addEventListener("message",event=>{
-  if(event.source!==parent||event.data?.kind!=="render"||typeof event.data.source!=="string"||event.data.source.length>100000)return;
-  const id=++latest,source=event.data.source;
+/** @brief Initialize the local, self-contained renderer inside the opaque sandbox.
+ * @param [in] bundle Official browser bundle source.
+ */
+async function initialize(bundle){
+  if(initializing||mermaid)return;
+  initializing=true;
+  const url=URL.createObjectURL(new Blob([bundle],{type:"text/javascript"}));
+  const script=document.createElement("script");
+  try{
+    await new Promise((resolve,reject)=>{
+      script.onload=resolve;
+      script.onerror=()=>reject(Error("同梱ライブラリを実行できません。"));
+      script.src=url;document.head.append(script);
+    });
+    const renderer=globalThis.mermaid?.default??globalThis.mermaid;
+    if(typeof renderer?.render!=="function")throw Error("Mermaid APIが見つかりません。");
+    renderer.initialize({startOnLoad:false,securityLevel:"strict",htmlLabels:false,flowchart:{htmlLabels:false},maxTextSize:100000});
+    mermaid=renderer;error.textContent="";
+    parent.postMessage({kind:"renderer-ready"},"*");
+  }catch(e){
+    error.textContent="Mermaid初期化エラー: "+e.message;
+    parent.postMessage({kind:"renderer-error",message:e.message},"*");
+  }finally{
+    script.remove();URL.revokeObjectURL(url);initializing=false;
+  }
+}
+/** @brief Render the newest submitted source without overlapping renderer calls.
+ * @param [in] source Mermaid source.
+ */
+function render(source){
+  const id=++latest;
   queue=queue.catch(()=>{}).then(async()=>{
     if(id!==latest)return;
     try{
-      if(!source){diagram.replaceChildren();error.textContent="対応するMermaid図種のヘッダーを入力してください。";return;}
-      if(!mermaid){
-        mermaid=(await import("https://cdn.jsdelivr.net/npm/mermaid@11.16.1/dist/mermaid.esm.min.mjs")).default;
-        mermaid.initialize({startOnLoad:false,securityLevel:"strict",htmlLabels:false,flowchart:{htmlLabels:false},maxTextSize:100000});
+      if(!source){
+        diagram.replaceChildren();error.textContent="対応するMermaid図種のヘッダーを入力してください。";return;
       }
-      if(id!==latest)return;
       const result=await mermaid.render("preview"+id,source);
       if(id!==latest)return;
       diagram.innerHTML=result.svg;error.textContent="";
-    }catch(e){if(id===latest){error.textContent="Mermaid描画エラー: "+e.message;}}
+    }catch(e){
+      if(id===latest){
+        diagram.replaceChildren();error.textContent="Mermaid描画エラー: "+e.message;
+      }
+    }
   });
+}
+window.addEventListener("message",event=>{
+  if(event.source!==parent)return;
+  const data=event.data;
+  if(data?.kind==="initialize"&&typeof data.bundle==="string"&&data.bundle.length<=10000000){
+    initialize(data.bundle);
+  }else if(data?.kind==="render"&&mermaid&&typeof data.source==="string"&&data.source.length<=100000){
+    render(data.source);
+  }
 });
 parent.postMessage({kind:"ready"},"*");
-</script></html>
+</script></body></html>

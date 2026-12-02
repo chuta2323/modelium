@@ -1,0 +1,31 @@
+name: Verify offline Mermaid preview
+on:
+  push:
+    branches:
+      - main
+      - build/mermaid-11.16.1
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate and install browser test tools
+        run: |
+          node --check app.mjs
+          node --check sw.js
+          node --test test/model.test.mjs
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+          npx playwright install chromium --with-deps
+      - name: Test offline without prior Mermaid rendering
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 > /tmp/modelium-server.log 2>&1 &
+          for i in $(seq 1 30); do curl --fail --silent http://127.0.0.1:8765/ > /dev/null && break; sleep 1; done
+          curl --fail --silent http://127.0.0.1:8765/ > /dev/null
+          node test/offline-preview.test.mjs

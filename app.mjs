@@ -1,7 +1,7 @@
 /** @file app.mjs @brief Mermaid source editing, direct manipulation, persistence and export. */
-import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.2.1";
-import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.2.1";
-import {createPreview} from "./mermaid-preview.mjs?v=2.2.1";
+import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.2.2";
+import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.2.2";
+import {createPreview} from "./mermaid-preview.mjs?v=2.2.2";
 const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
@@ -190,7 +190,7 @@ function nodeGraphic(r,interactive){
   if(interactive){
     if(chosen){g.setAttribute("data-active","true");}
     for(const [id,p] of Object.entries(ports(r))){
-      g.append(svg("circle",{cx:p.x,cy:p.y,r:5,fill:"white",stroke:"#f97316","stroke-width":1.5,class:"port","data-port":n.id,"data-port-id":id}));
+      g.append(svg("circle",{cx:p.x,cy:p.y,r:5/view.scale,fill:"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"port","data-port":n.id,"data-port-id":id}));
     }
     if(chosen&&!["start","end"].includes(n.kind)&&graph.type!=="sequence"){
       for(const [corner,dx,dy] of [["nw",0,0],["ne",1,0],["se",1,1],["sw",0,1]]){
@@ -221,12 +221,15 @@ function draw(parent,interactive){
     if(interactive){g.append(svg("polyline",{points:coords,fill:"none",stroke:"transparent","stroke-width":16}));}
     g.append(svg("polyline",attrs));content.append(g);
     if(chosen&&!sequence){
-      const manual=geometry.points??[];
-      manual.forEach((p,index)=>handles.push(svg("rect",{x:p.x-4,y:p.y-4,width:8,height:8,fill:"white",stroke:"#f97316",class:"bend-handle","data-bend":e.id,"data-index":index})));
+      const radius=5/view.scale;
+      points.forEach((p,index)=>{
+        const endpoint=index===0||index===points.length-1;
+        handles.push(svg("rect",{x:p.x-radius,y:p.y-radius,width:radius*2,height:radius*2,rx:endpoint?0:2/view.scale,fill:"white",stroke:"#f97316","stroke-width":1.5/view.scale,class:"bend-handle",...(endpoint?{"data-endpoint":e.id,"data-side":index===0?"from":"to"}:{"data-bend":e.id,"data-index":index-1})}));
+      });
       for(let j=1;j<points.length;j++){
-        if(Math.hypot(points[j].x-points[j-1].x,points[j].y-points[j-1].y)<24)continue;
+        if(Math.hypot(points[j].x-points[j-1].x,points[j].y-points[j-1].y)*view.scale<24)continue;
         const p={x:(points[j].x+points[j-1].x)/2,y:(points[j].y+points[j-1].y)/2};
-        handles.push(svg("circle",{cx:p.x,cy:p.y,r:4,fill:"white",stroke:"#f97316",class:"bend-handle","data-insert-bend":e.id,"data-index":j-1}));
+        handles.push(svg("circle",{cx:p.x,cy:p.y,r:radius*.75,fill:"#f97316",stroke:"white","stroke-width":1/view.scale,class:"bend-handle","data-insert-bend":e.id,"data-index":j-1}));
       }
     }
     if(e.label){
@@ -252,9 +255,29 @@ function viewport(){
 function render(){
   if(!graph||mode!=="diagram")return;
   draw(canvas,true);viewport();
-  if(drag?.kind==="connect"&&drag.end){
-    const r=rectangles().get(drag.id),p=r&&ports(r)[drag.port];
-    if(p){canvas.append(svg("polyline",{points:p.x+","+p.y+" "+drag.end.x+","+drag.end.y,fill:"none",stroke:"#f97316","stroke-width":1.6,"stroke-dasharray":"5 3","pointer-events":"none"}));}
+  if(drag?.kind==="connect"||drag?.kind==="endpoint"){
+    const map=rectangles(),target=drag.target&&map.get(drag.target.id),q=target&&ports(target)[drag.target.port];
+    let points,op=edgeOp;
+    if(drag.kind==="connect"){
+      const r=map.get(drag.id);
+      if(r){
+        const p=ports(r)[drag.port];
+        points=target?route(r,target,graph.type==="sequence",graph.edges.length,{fromPort:drag.port,toPort:drag.target.port}):[p,drag.end];
+      }
+    }else{
+      const edge=graph.edges.find(e=>e.id===drag.id);
+      op=edge?.op??edgeOp;
+      if(edge&&target){
+        const geometry={...state.routes[edge.id],[drag.side+"Port"]:drag.target.port};
+        points=route(drag.side==="from"?target:map.get(edge.from),drag.side==="to"?target:map.get(edge.to),false,0,geometry);
+      }else{
+        points=drag.path.map(p=>({...p}));points[drag.side==="from"?0:points.length-1]=q??drag.end;
+      }
+    }
+    if(points){
+      canvas.append(svg("polyline",{points:points.map(p=>p.x+","+p.y).join(" "),...edgeAppearance(op,"","#f97316",true),"pointer-events":"none"}));
+    }
+    if(drag.target){highlightPort(drag.target);}
   }
 }
 /** @brief Zoom around a local viewport coordinate.
@@ -549,11 +572,55 @@ $("inlineText").addEventListener("keydown",e=>{
  * @return Target or null.
  */
 function hitPort(p){
-  for(const [id,r] of [...rectangles()].reverse()){
-    const port=nearestPort(r,p),q=ports(r)[port];
-    if(Math.hypot(p.x-q.x,p.y-q.y)<=12/view.scale||(p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h))return {id,port};
+  let best=null,distance=12/view.scale;
+  const entries=[...rectangles()].reverse();
+  for(const [id,r] of entries){
+    const port=nearestPort(r,p),q=ports(r)[port],d=Math.hypot(p.x-q.x,p.y-q.y);
+    if(d<distance){best={id,port};distance=d;}
+  }
+  if(best)return best;
+  for(const [id,r] of entries){
+    if(p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h)return {id,port:nearestPort(r,p)};
   }
   return null;
+}
+/** @brief Highlight the closest visible connection point.
+ * @param [in] target Node and port identifiers or null.
+ */
+function highlightPort(target){
+  for(const el of canvas.querySelectorAll("[data-hover-port]")){el.removeAttribute("data-hover-port");}
+  for(const el of canvas.querySelectorAll("[data-target-port]")){el.removeAttribute("data-target-port");}
+  if(!target)return;
+  const node=[...canvas.querySelectorAll("[data-node]")].find(el=>el.dataset.node===target.id);
+  if(node){
+    node.setAttribute("data-hover-port","true");
+    const port=[...node.querySelectorAll("[data-port-id]")].find(el=>el.dataset.portId===target.port);
+    if(port){port.setAttribute("data-target-port","true");}
+  }
+}
+/** @brief Resolve the current route of a graph relation.
+ * @param [in] id Relation ID.
+ * @return Polyline or null.
+ */
+function relationPath(id){
+  const relation=graph.edges.find(e=>e.id===id),map=rectangles();
+  return relation?route(map.get(relation.from),map.get(relation.to),graph.type==="sequence",graph.edges.indexOf(relation),state.routes[id]??{}):null;
+}
+/** @brief Reconnect one endpoint while retaining valid Mermaid semantics.
+ * @param [in] gesture Endpoint drag.
+ * @param [in] target Destination node and port.
+ */
+function reconnect(gesture,target){
+  const edge=graph.edges.find(e=>e.id===gesture.id);
+  if(!edge||!target)return;
+  if(graph.type==="state"&&((gesture.side==="from"&&target.id==="__end")||(gesture.side==="to"&&target.id==="__start"))){
+    status("status","開始へ入る線・終了から出る線は追加できません。",true);return;
+  }
+  edit(g=>{
+    const relation=g.edges.find(e=>e.id===gesture.id);
+    relation[gesture.side]=target.id;
+    setRoute(relation.id,{[gesture.side+"Port"]:target.port});
+  });
 }
 /** @brief Update a connector's geometry.
  * @param [in] id Edge ID.
@@ -598,22 +665,25 @@ canvas.addEventListener("pointerdown",e=>{
   finishInline(true);flush();if(!graph)return;
   const matrix=canvas.getScreenCTM().inverse(),p=point(e,matrix);
   const port=target.closest("[data-port]"),node=target.closest("[data-node]")?.dataset.node,edge=target.closest("[data-edge]")?.dataset.edge,label=target.closest("[data-label]")?.dataset.label;
-  const resize=target.closest("[data-resize]")?.dataset.resize,bend=target.closest("[data-bend]"),insert=target.closest("[data-insert-bend]");
+  const resize=target.closest("[data-resize]")?.dataset.resize,bend=target.closest("[data-bend]"),insert=target.closest("[data-insert-bend]"),endpoint=target.closest("[data-endpoint]");
   const before=snapshot(),common={pointer:e.pointerId,start:p,matrix,before,moved:false};
   if(bend&&e.altKey){
-    const id=bend.dataset.bend,points=[...(state.routes[id]?.points??[])];points.splice(Number(bend.dataset.index),1);setRoute(id,{points});remember(before);render();persist();return;
+    const id=bend.dataset.bend,points=relationPath(id).slice(1,-1);points.splice(Number(bend.dataset.index),1);setRoute(id,{mode:"straight",points});remember(before);render();persist();return;
   }
-  if(port){
-    drag={...common,kind:"connect",id:port.dataset.port,port:port.dataset.portId,end:p};
+  if(endpoint){
+    const id=endpoint.dataset.endpoint,path=relationPath(id);if(!path)return;
+    drag={...common,kind:"endpoint",id,side:endpoint.dataset.side,path,end:p,target:null};
+  }else if(port){
+    drag={...common,kind:"connect",id:port.dataset.port,port:port.dataset.portId,end:p,target:null};
   }else if(resize&&node){
     const origin=rectangles().get(node);if(!origin)return;
     drag={...common,kind:"resize",id:node,corner:resize,origin};
   }else if(bend||insert){
-    const id=bend?.dataset.bend??insert.dataset.insertBend,relation=graph.edges.find(x=>x.id===id),map=rectangles();
-    if(!relation)return;
-    let points=[...(state.routes[id]?.points??[])],index=Number((bend??insert).dataset.index);
+    const id=bend?.dataset.bend??insert.dataset.insertBend,path=relationPath(id);
+    if(!path)return;
+    const points=path.slice(1,-1);let index=Number((bend??insert).dataset.index);
     if(insert){
-      if(!points.length){points=route(map.get(relation.from),map.get(relation.to),false,0,state.routes[id]??{}).slice(1,-1);}
+      if(points.length>=100)return;
       index=Math.min(index,points.length);points.splice(index,0,{x:snap(p.x),y:snap(p.y)});
     }
     if(!points[index])return;
@@ -631,15 +701,20 @@ canvas.addEventListener("pointerdown",e=>{
   canvas.setPointerCapture(e.pointerId);render();controls();
 });
 canvas.addEventListener("pointermove",e=>{
-  if(!graph||!drag||drag.pointer!==e.pointerId)return;
+  if(!graph)return;
+  if(!drag){
+    if(e.pointerType!=="touch"){highlightPort(hitPort(point(e)));}
+    return;
+  }
+  if(drag.pointer!==e.pointerId)return;
   const p=point(e,drag.matrix),dx=p.x-drag.start.x,dy=p.y-drag.start.y;
   if(!drag.moved&&Math.hypot(dx,dy)*view.scale<4)return;
   drag.moved=true;
   if(drag.kind==="pan"){
     view.x=drag.view.x-(e.clientX-drag.clientX)/view.scale;view.y=drag.view.y-(e.clientY-drag.clientY)/view.scale;viewport();return;
   }
-  if(drag.kind==="connect"){
-    const hit=hitPort(p);drag.end=hit?ports(rectangles().get(hit.id))[hit.port]:p;render();return;
+  if(drag.kind==="connect"||drag.kind==="endpoint"){
+    drag.target=hitPort(p);drag.end=p;render();return;
   }
   if(drag.kind==="node"){
     state.positions[drag.id]={...state.positions[drag.id],x:clamp(snap(drag.origin.x+dx)),y:graph.type==="sequence"?40:clamp(snap(drag.origin.y+dy))};
@@ -648,7 +723,7 @@ canvas.addEventListener("pointermove",e=>{
     const w=Math.min(4000,Math.max(min.w,snap(r.w+(left?-dx:dx)))),h=Math.min(4000,Math.max(min.h,snap(r.h+(top?-dy:dy))));
     state.positions[drag.id]={x:clamp(left?r.x+r.w-w:r.x),y:clamp(top?r.y+r.h-h:r.y),w,h};
   }else if(drag.kind==="bend"){
-    const points=drag.points.map((q,i)=>i===drag.index?{x:clamp(snap(drag.origin.x+dx)),y:clamp(snap(drag.origin.y+dy))}:q);setRoute(drag.id,{points});
+    const points=drag.points.map((q,i)=>i===drag.index?{x:clamp(snap(drag.origin.x+dx)),y:clamp(snap(drag.origin.y+dy))}:q);setRoute(drag.id,{mode:"straight",points});
   }else{
     state.labels[drag.id]={x:clamp(drag.origin.x+dx),y:clamp(drag.origin.y+dy)};
   }
@@ -657,8 +732,13 @@ canvas.addEventListener("pointermove",e=>{
 canvas.addEventListener("pointerup",e=>{
   if(!drag||drag.pointer!==e.pointerId)return;
   const d=drag;drag=null;
-  if(d.kind==="connect"){
-    const hit=graph&&hitPort(point(e));if(d.moved&&hit){connect(d.id,hit.id,d.port,hit.port);}else{render();}
+  if(d.kind==="connect"||d.kind==="endpoint"){
+    const hit=graph&&hitPort(point(e));
+    if(d.moved&&hit){
+      if(d.kind==="connect"){connect(d.id,hit.id,d.port,hit.port);}
+      else{reconnect(d,hit);}
+    }
+    render();controls();lastTap=null;
   }else if(d.kind==="pan"){lastTap=null;controls();}
   else if(d.moved){lastTap=null;remember(d.before);persist();controls();}
   else if(d.kind==="node"||d.kind==="label"){
@@ -667,6 +747,7 @@ canvas.addEventListener("pointerup",e=>{
     else{lastTap={id:d.id,kind:d.kind,time:now};}
   }
 });
+canvas.addEventListener("pointerleave",()=>{if(!drag){highlightPort(null);}});
 for(const type of ["pointercancel","lostpointercapture"]){canvas.addEventListener(type,e=>{
   if(drag?.pointer!==e.pointerId)return;
   const d=drag;drag=null;lastTap=null;

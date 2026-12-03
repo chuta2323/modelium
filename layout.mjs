@@ -105,6 +105,34 @@ function escapePort(r,p){
   return Math.abs(dx)>=Math.abs(dy)?{x:dx>=0?r.x+r.w+20:r.x-20,y:p.y}:{x:p.x,y:dy>=0?r.y+r.h+20:r.y-20};
 }
 
+/** @brief Detect intersection with the open interior of a rectangle.
+ * @param [in] a Segment start.
+ * @param [in] b Segment end.
+ * @param [in] r Node bounds.
+ * @retval true Segment crosses the interior.
+ * @retval false Segment stays outside.
+ */
+function crossesInterior(a,b,r){
+  if(a.x===b.x)return a.x>r.x&&a.x<r.x+r.w&&Math.max(a.y,b.y)>r.y&&Math.min(a.y,b.y)<r.y+r.h;
+  if(a.y===b.y)return a.y>r.y&&a.y<r.y+r.h&&Math.max(a.x,b.x)>r.x&&Math.min(a.x,b.x)<r.x+r.w;
+  return true;
+}
+/** @brief Remove duplicate and redundant collinear points from automatic paths.
+ * @param [in] path Candidate route.
+ * @return Compact route.
+ */
+function compactPath(path){
+  const out=[];
+  for(const p of path){
+    const b=out.at(-1),a=out.at(-2);
+    if(b&&p.x===b.x&&p.y===b.y)continue;
+    if(a&&b&&((a.x===b.x&&b.x===p.x&&(b.y-a.y)*(p.y-b.y)>=0)||(a.y===b.y&&b.y===p.y&&(b.x-a.x)*(p.x-b.x)>=0))){
+      out.pop();
+    }
+    out.push(p);
+  }
+  return out;
+}
 /** @brief Generate a polyline between two node rectangles or lifelines.
  * @param [in] a Source rectangle.
  * @param [in] b Target rectangle.
@@ -119,25 +147,36 @@ export function route(a,b,sequence,index,geometry={}){
     const y=150+index*60;
     return ax===bx?[{x:ax,y},{x:ax+48,y},{x:ax+48,y:y+24},{x:ax,y:y+24}]:[{x:ax,y},{x:bx,y}];
   }
-  if(geometry.fromPort||geometry.toPort||geometry.mode==="straight"||geometry.points?.length){
-    const ap=ports(a),bp=ports(b),start=ap[geometry.fromPort]??ap[nearestPort(a,{x:bx,y:by})],end=bp[geometry.toPort]??bp[nearestPort(b,{x:ax,y:ay})];
-    if(geometry.points?.length)return [start,...geometry.points,end];
-    if(geometry.mode==="straight"&&a!==b)return [start,end];
-    const first=escapePort(a,start),last=escapePort(b,end);
-    if(a===b){
-      const top=Math.min(a.y-40,first.y-20,last.y-20);
-      return [start,first,{x:first.x,y:top},{x:last.x,y:top},last,end];
+  const ap=ports(a),bp=ports(b),manual=geometry.points??[];
+  const start=ap[geometry.fromPort]??ap[nearestPort(a,manual[0]??(a===b?{x:a.x+a.w,y:ay}:{x:bx,y:by}))];
+  const end=bp[geometry.toPort]??bp[nearestPort(b,manual.at(-1)??(a===b?{x:ax,y:a.y}:{x:ax,y:ay}))];
+  if(manual.length)return [start,...manual,end];
+  if(geometry.mode==="straight"&&a!==b)return [start,end];
+  const first=escapePort(a,start),last=escapePort(b,end),gap=20;
+  const xs=[(first.x+last.x)/2,Math.min(a.x,b.x)-gap,Math.max(a.x+a.w,b.x+b.w)+gap];
+  const ys=[(first.y+last.y)/2,Math.min(a.y,b.y)-gap,Math.max(a.y+a.h,b.y+b.h)+gap];
+  const candidates=[
+    [first,{x:last.x,y:first.y},last],
+    [first,{x:first.x,y:last.y},last],
+    ...xs.map(x=>[first,{x,y:first.y},{x,y:last.y},last]),
+    ...ys.map(y=>[first,{x:first.x,y},{x:last.x,y},last])
+  ];
+  for(const x of xs.slice(1)){
+    for(const y of ys.slice(1)){
+      candidates.push([first,{x,y:first.y},{x,y},{x:last.x,y},last]);
+      candidates.push([first,{x:first.x,y},{x,y},{x,y:last.y},last]);
     }
-    const middleX=(first.x+last.x)/2;
-    return [start,first,{x:middleX,y:first.y},{x:middleX,y:last.y},last,end].filter((p,i,all)=>!i||p.x!==all[i-1].x||p.y!==all[i-1].y);
   }
-  if(a===b)return [{x:a.x+a.w,y:ay},{x:a.x+a.w+40,y:ay},{x:a.x+a.w+40,y:a.y-30},{x:ax,y:a.y-30},{x:ax,y:a.y}];
-  if(Math.abs(bx-ax)>Math.abs(by-ay)){
-    const start={x:bx>=ax?a.x+a.w:a.x,y:ay},end={x:bx>=ax?b.x:b.x+b.w,y:by};
-    return [start,{x:(start.x+end.x)/2,y:ay},{x:(start.x+end.x)/2,y:by},end];
+  const valid=candidates.filter(path=>path.slice(1).every((p,i)=>!crossesInterior(path[i],p,a)&&!crossesInterior(path[i],p,b)));
+  const cost=path=>path.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p.x-path[i].x,p.y-path[i].y),0)+path.length*2;
+  const chosen=(valid.length?valid:candidates).reduce((best,path)=>cost(path)<cost(best)?path:best);
+  // Preserve a visible loop when both endpoints share a port.
+  if(a===b&&start.x===end.x&&start.y===end.y){
+    const x=a.x+a.w+gap,y=a.y-gap,outerX=a.x-gap;
+    const side=first.x< a.x?outerX:x;
+    return compactPath([start,first,{x:side,y:first.y},{x:side,y},{x:side===x?outerX:x,y},{x:side===x?outerX:x,y:first.y},first,start]);
   }
-  const start={x:ax,y:by>=ay?a.y+a.h:a.y},end={x:bx,y:by>=ay?b.y:b.y+b.h};
-  return [start,{x:ax,y:(start.y+end.y)/2},{x:bx,y:(start.y+end.y)/2},end];
+  return compactPath([start,...chosen,end]);
 }
 /** @brief Locate the midpoint along a connector.
  * @param [in] points Polyline.

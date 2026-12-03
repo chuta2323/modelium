@@ -14,12 +14,12 @@ try{
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
   const cache=await page.evaluate(async()=>({
     keys:await caches.keys(),
-    entries:(await (await caches.open("modelium-shell-2.2.1")).keys()).map(request=>request.url)
+    entries:(await (await caches.open("modelium-shell-2.2.2")).keys()).map(request=>request.url)
   }));
-  assert.ok(cache.keys.includes("modelium-shell-2.2.1"));
+  assert.ok(cache.keys.includes("modelium-shell-2.2.2"));
   assert.equal(cache.entries.length,11);
   assert.ok(cache.entries.some(url=>url.endsWith("/vendor/mermaid-11.16.1/mermaid.min.js")));
-  assert.ok(cache.entries.some(url=>url.endsWith("/preview.html?v=2.2.1")));
+  assert.ok(cache.entries.some(url=>url.endsWith("/preview.html?v=2.2.2")));
   await context.setOffline(true);
   requests.length=0;
   await page.reload({waitUntil:"load"});
@@ -29,6 +29,9 @@ try{
   assert.equal(requests.some(url=>url.includes("mermaid.min.js")||url.includes("preview.html")),false);
   const diagramWidth=(await page.locator("#surface").boundingBox()).width;
   assert.ok(diagramWidth>1000,"drawing canvas should occupy most of the window");
+  const grid=await page.locator("#canvas").evaluate(el=>({image:getComputedStyle(el).backgroundImage,size:getComputedStyle(el).backgroundSize}));
+  assert.equal((grid.image.match(/linear-gradient/g)??[]).length,2);
+  assert.equal(grid.size,"20px 20px");
   const frame=page.frameLocator("#official"),source=page.locator("#source");
   const diagrams=[
     ["flowchart TD\n A[OfflineFlow] --> B[Finish]","OfflineFlow"],
@@ -52,6 +55,24 @@ try{
     assert.equal(await source.inputValue(),code);
     console.log("PASS offline bidirectional workspace "+expected);
   }
+  const wide="flowchart LR\n"+Array.from({length:12},(_,i)=>"W"+i+"[Wide preview node "+i+"]").join(" --> ");
+  await source.fill(wide);
+  const wideSvg=frame.locator("#diagram > svg");
+  await wideSvg.getByText("Wide preview node 11",{exact:true}).first().waitFor({timeout:30000});
+  const measure=()=>wideSvg.evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,natural:el.viewBox.baseVal.width,naturalHeight:el.viewBox.baseVal.height,available:el.parentElement.clientWidth}));
+  const desktop=await measure();
+  assert.ok(desktop.natural>desktop.available);
+  assert.ok(desktop.width<=desktop.available+1&&desktop.width>=desktop.available-1);
+  assert.ok(Math.abs(desktop.height/desktop.width-desktop.naturalHeight/desktop.natural)<.01);
+  await page.setViewportSize({width:390,height:844});
+  const mobile=await measure();
+  assert.ok(mobile.width<=mobile.available+1&&mobile.width<desktop.width);
+  await page.setViewportSize({width:1280,height:800});
+  await source.fill("flowchart TD\n S[Small preview]");
+  await frame.locator("#diagram > svg").getByText("Small preview",{exact:true}).waitFor({timeout:30000});
+  const small=await measure();
+  assert.ok(small.width<=small.natural+1);
+  console.log("PASS grid lines and responsive preview width");
   const unsupported="sequenceDiagram\n participant A\n participant B\n loop repeat\n A->>B: OfflineLoop\n end";
   await source.fill(unsupported);
   await frame.locator("#diagram svg").getByText("OfflineLoop",{exact:true}).first().waitFor({timeout:30000});
@@ -99,6 +120,16 @@ try{
   await page.mouse.up();
   assert.match(await source.inputValue(),/A -\.-> B/);
   assert.equal(await page.locator('#canvas [data-edge="e1"] polyline[stroke-dasharray="6 4"]').count(),1);
+  const endpoint=page.locator('#canvas [data-endpoint="e1"][data-side="to"]');
+  const third=page.locator('#canvas [data-node="N1"]');
+  const ep=await endpoint.boundingBox(),target=await third.boundingBox();
+  await page.mouse.move(ep.x+ep.width/2,ep.y+ep.height/2);
+  await page.mouse.down();
+  await page.mouse.move(target.x+target.width/2,target.y+target.height/2,{steps:12});
+  await page.mouse.up();
+  assert.match(await source.inputValue(),/A -\.-> N1/);
+  await page.locator("#undo").click();
+  assert.match(await source.inputValue(),/A -\.-> B/);
   await page.locator("#mermaidMode").click();
   await source.fill(diagrams[1][0]);
   await page.locator("#diagramMode").click();

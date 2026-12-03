@@ -24,3 +24,21 @@ test("sequence messages retain ordered horizontal positions",()=>{
   assert.equal(route(a,b,true,2,{points:[{x:0,y:0}]})[0].y,270);
   assert.equal(snap(53),60);
 });
+
+test("fixed ports facing away route around node interiors",()=>{
+  const left={x:100,y:100,w:140,h:60,node:{kind:"process"}};
+  const right={x:400,y:100,w:140,h:60,node:{kind:"process"}};
+  const p=route(left,right,false,0,{fromPort:"w",toPort:"e"});
+  assert.deepEqual(p[0],ports(left).w);
+  assert.deepEqual(p.at(-1),ports(right).e);
+  assert.ok(p.some(q=>q.y<=80||q.y>=180));
+  for(let i=1;i<p.length;i++){
+    assert.ok(p[i-1].x===p[i].x||p[i-1].y===p[i].y);
+  }
+});
+test("automatic path avoids duplicate points and honors polygon boundary",()=>{
+  const p=route(a,b,false,0);
+  assert.ok(Object.values(ports(a)).some(q=>q.x===p[0].x&&q.y===p[0].y));
+  assert.ok(Object.values(ports(b)).some(q=>q.x===p.at(-1).x&&q.y===p.at(-1).y));
+  assert.ok(p.slice(1).every((q,i)=>q.x!==p[i].x||q.y!==p[i].y));
+});

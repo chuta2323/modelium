@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - verify/v2.2.0
+      - verify/v2.2.2
   workflow_dispatch:
 permissions:
   contents: read

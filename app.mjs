@@ -1,13 +1,15 @@
 /** @file app.mjs @brief Mermaid source editing, direct manipulation, persistence and export. */
-import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.1.0";
-import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.1.0";
+import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.2.0";
+import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.2.0";
+import {createPreview} from "./mermaid-preview.mjs?v=2.2.0";
 const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface");
 let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)},graph=null,selection=null,drag=null;
 let undo=[],redo=[],timer=null,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
-let view={x:0,y:0,scale:1},inline=null;
+let view={x:0,y:0,scale:1},inline=null,mode="diagram";
+const official=createPreview($("official"),$("previewStatus"));
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
  * @param [in] attrs Attributes.
@@ -220,6 +222,7 @@ function draw(parent,interactive){
 }
 /** @brief Update the independent viewport and grid. */
 function viewport(){
+  if(mode!=="diagram")return;
   const w=Math.max(1,surface.clientWidth),h=Math.max(1,surface.clientHeight);
   canvas.setAttribute("viewBox",[view.x,view.y,w/view.scale,h/view.scale].join(" "));
   canvas.setAttribute("width",w);canvas.setAttribute("height",h);
@@ -229,7 +232,7 @@ function viewport(){
 }
 /** @brief Redraw the diagram without changing its viewport. */
 function render(){
-  if(!graph)return;
+  if(!graph||mode!=="diagram")return;
   draw(canvas,true);viewport();
   if(drag?.kind==="connect"&&drag.end){
     const r=rectangles().get(drag.id),p=r&&ports(r)[drag.port];
@@ -255,7 +258,7 @@ function controls(){
   $("reset").disabled=!editable;
   $("duplicate").disabled=!editable||selection?.kind!=="node"||["start","end"].includes(graph?.nodes.find(n=>n.id===selection?.id)?.kind);
   $("remove").disabled=!editable||!selection;
-  $("svgSave").disabled=!graph||!graph.nodes.length;$("pngCopy").disabled=!graph||!graph.nodes.length||copying;
+  $("svgSave").disabled=mode!=="diagram"||!graph||!graph.nodes.length;$("pngCopy").disabled=mode!=="diagram"||!graph||!graph.nodes.length||copying;
   $("undo").disabled=!undo.length;$("redo").disabled=!redo.length;
   canvas.toggleAttribute("hidden",!editable);
   $("invalidDrawing").hidden=editable;
@@ -282,6 +285,7 @@ function rebuild(){
     status("codeStatus",error.message+" コードは保持されます。",true);
   }
   controls();persist();
+  if(mode==="mermaid"){official.render(state.source);}
 }
 /** @brief Commit pending text editing before another operation.
  */
@@ -368,7 +372,7 @@ function download(name,mime,value){
  * @return SVG source and dimensions.
  */
 function exportDrawing(){
-  flush();if(!graph||!graph.nodes.length)throw Error("編集図面がありません。");
+  flush();if(mode!=="diagram"||!graph||!graph.nodes.length)throw Error("編集図面がありません。");
   const root=svg("svg",{width:1,height:1});
   root.style.position="absolute";root.style.left="-20000px";document.body.append(root);
   try{
@@ -511,11 +515,26 @@ $("edgeRoute").onchange=()=>{
   if(selection?.kind!=="edge"||!graph)return;
   const before=snapshot();setRoute(selection.id,{mode:$("edgeRoute").value,points:[]});remember(before);render();persist();
 };
-$("codeToggle").onclick=()=>{
-  finishInline(true);
-  const hidden=$("codePanel").hidden=!$("codePanel").hidden;
-  $("workspace").classList.toggle("code-hidden",hidden);$("codeToggle").setAttribute("aria-pressed",String(!hidden));viewport();
-};
+/** @brief Switch editing surfaces without replacing or translating the document.
+ * @param [in] next Target mode.
+ */
+function setMode(next){
+  if(drag)return;
+  finishInline(true);flush();
+  mode=next;
+  const diagram=mode==="diagram";
+  $("workspace").hidden=!diagram;$("mermaidWorkspace").hidden=diagram;$("drawingTools").hidden=!diagram;
+  $("diagramMode").setAttribute("aria-pressed",String(diagram));$("mermaidMode").setAttribute("aria-pressed",String(!diagram));
+  $("svgSave").hidden=!diagram;$("pngCopy").hidden=!diagram;
+  controls();
+  if(diagram){
+    render();viewport();
+  }else{
+    official.render(state.source);
+  }
+}
+$("diagramMode").onclick=()=>setMode("diagram");
+$("mermaidMode").onclick=()=>setMode("mermaid");
 $("minus").onclick=()=>zoomAt(view.scale/1.25);
 $("plus").onclick=()=>zoomAt(view.scale*1.25);
 $("zoom").onclick=()=>{if(!drag){view={x:0,y:0,scale:1};viewport();}};
@@ -617,14 +636,14 @@ $("file").onchange=async e=>{
     if(file.size>2000000)throw Error("ファイルが大きすぎます。");
     const value=await file.text(),next=file.name.toLowerCase().endsWith(".json")?project(JSON.parse(value)):project({version:3,source:value});
     flush();if(!confirm("現在の図面を置き換えますか？"))return;
-    const before=snapshot();state=next;source.value=next.source;selection=null;storageBlocked=false;remember(before);rebuild();
+    const before=snapshot();state=next;source.value=next.source;selection=null;storageBlocked=false;remember(before);rebuild();if(!graph){setMode("mermaid");}
   }catch(error){status("status",error.message,true);}
 };
 $("save").onclick=()=>{flush();download("modelium.json","application/json",JSON.stringify(JSON.parse(snapshot()),null,2));};
 $("sourceSave").onclick=()=>{flush();download("modelium.mmd","text/plain;charset=utf-8",state.source);};
 $("svgSave").onclick=()=>{try{download("modelium.svg","image/svg+xml",exportDrawing().source);}catch(error){status("status",error.message,true);}};
 $("pngCopy").onclick=async()=>{
-  if(copying)return;copying=true;controls();
+  if(copying||mode!=="diagram")return;copying=true;controls();
   try{
     if(!navigator.clipboard?.write||typeof ClipboardItem!=="function")throw Error("PNGコピー非対応のブラウザです。");
     const blob=png(exportDrawing());blob.catch(()=>{});await navigator.clipboard.write([new ClipboardItem({"image/png":blob})]);status("status","PNGをコピーしました。");
@@ -633,6 +652,8 @@ $("pngCopy").onclick=async()=>{
 };
 document.addEventListener("keydown",e=>{
   if(e.target.closest("input,textarea,select")||drag&&e.key!=="Escape")return;
+  if(mode!=="diagram"&&["Delete","F2","Escape"].includes(e.key))return;
+  if(mode!=="diagram"&&(e.ctrlKey||e.metaKey)&&["d","c"].includes(e.key.toLowerCase()))return;
   if(e.key==="Delete"){e.preventDefault();remove();}
   if(e.key==="F2"&&selection){e.preventDefault();startInline(selection.kind,selection.id);}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="d"){e.preventDefault();duplicate();}
@@ -644,6 +665,7 @@ document.addEventListener("keydown",e=>{
 try{const saved=localStorage.getItem(STORAGE_KEY);if(saved){state=project(JSON.parse(saved));lastSaved=saved;}}
 catch{storageBlocked=true;status("status","以前の自動保存を保護しています。JSON保存してください。",true);}
 source.value=state.source;rebuild();
+if(!graph){setMode("mermaid");}
 window.addEventListener("resize",()=>{if(graph){viewport();}});
 window.addEventListener("pagehide",()=>{finishInline(true);flush();});
 

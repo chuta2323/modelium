@@ -1,14 +1,14 @@
 /** @file app.mjs @brief Mermaid source editing, direct manipulation, persistence and export. */
-import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.2.0";
-import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.2.0";
-import {createPreview} from "./mermaid-preview.mjs?v=2.2.0";
+import {TYPES,NODE_TYPES,EDGE_TYPES,parse,serialize,example,newId,detectType} from "./model.mjs?v=2.2.1";
+import {snap,size,autoLayout,route,midpoint,ports,nearestPort} from "./layout.mjs?v=2.2.1";
+import {createPreview} from "./mermaid-preview.mjs?v=2.2.1";
 const NS="http://www.w3.org/2000/svg";
 const STORAGE_KEY="modelium.next.v1";
 const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface");
 let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)},graph=null,selection=null,drag=null;
 let undo=[],redo=[],timer=null,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
-let view={x:0,y:0,scale:1},inline=null,mode="diagram",lastValidGraph=null;
+let view={x:0,y:0,scale:1},inline=null,mode="diagram",lastValidGraph=null,edgeOp="-->";
 const official=createPreview($("official"),$("previewStatus"));
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
@@ -123,16 +123,40 @@ function rectangles(){
 function write(parent,x,y,value,attrs={}){
   parent.append(svg("text",{x,y,fill:"#252525","font-size":13,"font-family":"system-ui,sans-serif","text-anchor":"middle",...attrs},value));
 }
-/** @brief Build a clean marker definition.
+/** @brief Build connector markers for a drawing or a palette icon.
  * @param [in] parent SVG root.
+ * @param [in] prefix Unique marker ID prefix.
+ * @param [in] ink Stroke and solid marker color.
+ * @param [in] paper Hollow marker background.
  */
-function definitions(parent){
+function definitions(parent,prefix="",ink="#333",paper="white"){
   const defs=svg("defs");
-  for(const [id,d,fill,ref] of [["arrow","M1 1 L11 6 L1 11","none",11],["triangle","M1 1 L11 6 L1 11 Z","white",11],["diamond","M1 6 L6 1 L11 6 L6 11 Z","white",11],["filled","M1 6 L6 1 L11 6 L6 11 Z","#333",11]]){
-    const marker=svg("marker",{id,viewBox:"0 0 12 12",refX:ref,refY:6,markerWidth:12,markerHeight:12,orient:"auto-start-reverse",markerUnits:"userSpaceOnUse"});
-    marker.append(svg("path",{d,fill,stroke:"#333","stroke-width":1.2}));defs.append(marker);
+  for(const [id,d,fill] of [["arrow","M1 1 L11 6 L1 11","none"],["solidArrow","M1 1 L11 6 L1 11 Z",ink],["triangle","M1 1 L11 6 L1 11 Z",paper],["diamond","M1 6 L6 1 L11 6 L6 11 Z",paper],["filled","M1 6 L6 1 L11 6 L6 11 Z",ink]]){
+    const marker=svg("marker",{id:prefix+id,viewBox:"0 0 12 12",refX:11,refY:6,markerWidth:12,markerHeight:12,orient:"auto-start-reverse",markerUnits:"userSpaceOnUse"});
+    marker.append(svg("path",{d,fill,stroke:ink,"stroke-width":1.2}));defs.append(marker);
   }
   parent.append(defs);
+}
+/** @brief Use the same connector appearance in the palette, canvas and export.
+ * @param [in] op Mermaid relation operator.
+ * @param [in] prefix Marker ID prefix.
+ * @param [in] ink Line color.
+ * @param [in] chosen Selected edge.
+ * @return SVG line attributes.
+ */
+function edgeAppearance(op,prefix="",ink="#333",chosen=false){
+  const attrs={fill:"none",stroke:ink,"stroke-width":chosen?2.5:op==="==>"?3:1.5,"stroke-linejoin":"round"};
+  if(op.includes("..")||op==="-.->"||op==="-->>"||op==="--)"){
+    attrs["stroke-dasharray"]="6 4";
+  }
+  const marker=id=>"url(#"+prefix+id+")";
+  if(op.includes("<|")){attrs["marker-start"]=marker("triangle");}
+  else if(op.includes("|>")){attrs["marker-end"]=marker("triangle");}
+  else if(op.startsWith("o--")){attrs["marker-start"]=marker("diamond");}
+  else if(op.startsWith("*--")){attrs["marker-start"]=marker("filled");}
+  else if(op.endsWith(">>")){attrs["marker-end"]=marker("solidArrow");}
+  else if(op.endsWith(">")||op.endsWith(")")){attrs["marker-end"]=marker("arrow");}
+  return attrs;
 }
 /** @brief Render a graphical node, including an optional connection port.
  * @param [in] r Node rectangle.
@@ -192,13 +216,7 @@ function draw(parent,interactive){
   graph.edges.forEach((e,i)=>{
     const a=map.get(e.from),b=map.get(e.to);if(!a||!b)return;
     const geometry=state.routes[e.id]??{},points=route(a,b,sequence,i,geometry),coords=points.map(p=>p.x+","+p.y).join(" "),chosen=interactive&&selection?.kind==="edge"&&selection.id===e.id;
-    const attrs={points:coords,fill:"none",stroke:chosen?"#f97316":"#333","stroke-width":chosen?2.5:e.op==="==>"?3:1.5,"stroke-linejoin":"round"};
-    if(e.op.includes("..")||e.op==="-.->"||e.op==="-->>"||e.op==="--)"){attrs["stroke-dasharray"]="6 4";}
-    if(e.op.includes("<|")){attrs["marker-start"]="url(#triangle)";}
-    else if(e.op.includes("|>")){attrs["marker-end"]="url(#triangle)";}
-    else if(e.op.startsWith("o--")){attrs["marker-start"]="url(#diamond)";}
-    else if(e.op.startsWith("*--")){attrs["marker-start"]="url(#filled)";}
-    else if(e.op.endsWith(">")||e.op.endsWith(")")){attrs["marker-end"]="url(#arrow)";}
+    const attrs={points:coords,...edgeAppearance(e.op,"",chosen?"#f97316":"#333",chosen)};
     const g=svg("g",interactive?{class:"edge","data-edge":e.id}:{});
     if(interactive){g.append(svg("polyline",{points:coords,fill:"none",stroke:"transparent","stroke-width":16}));}
     g.append(svg("polyline",attrs));content.append(g);
@@ -253,8 +271,8 @@ function zoomAt(scale,x=surface.clientWidth/2,y=surface.clientHeight/2){
  */
 function controls(){
   const editable=!!graph,type=detectType(state.source);
-  if(type){$("type").value=type;palette(type);options("edgeType",EDGE_TYPES[type]);}
-  for(const button of $("palette").querySelectorAll("button")){button.disabled=!editable;}
+  if(type){$("type").value=type;palette(type);edgePalette(type);}
+  for(const button of $("shapePanel").querySelectorAll("button")){button.disabled=!editable;}
   $("reset").disabled=!editable;
   $("duplicate").disabled=!editable||selection?.kind!=="node"||["start","end"].includes(graph?.nodes.find(n=>n.id===selection?.id)?.kind);
   $("remove").disabled=!editable||!selection;
@@ -330,7 +348,7 @@ function edit(change){
 function connect(from,to,fromPort,toPort){
   if(!from||!to||!graph)return;
   if(graph.type==="state"&&(from==="__end"||to==="__start")){status("status","開始へ入る線・終了から出る線は追加できません。",true);return;}
-  edit(g=>{const id="e"+g.edges.length;g.edges.push({id,from,to,op:$("edgeType").value,label:g.type==="sequence"?"message":""});if(g.type!=="sequence"){state.routes[id]={mode:"orthogonal",fromPort,toPort};}selection={kind:"edge",id};});
+  edit(g=>{const id="e"+g.edges.length;g.edges.push({id,from,to,op:edgeOp,label:g.type==="sequence"?"message":""});if(g.type!=="sequence"){state.routes[id]={mode:"orthogonal",fromPort,toPort};}selection={kind:"edge",id};});
   controls();
 }
 /** @brief Convert a screen pointer to SVG coordinates.
@@ -449,6 +467,34 @@ function palette(type){
     const caption=document.createElement("span");caption.textContent=name;button.append(icon,caption);
     button.onclick=()=>addNode(kind);
     button.addEventListener("dragstart",event=>{event.dataTransfer.setData("application/x-modelium-shape",kind);event.dataTransfer.effectAllowed="copy";});
+    return button;
+  }));
+}
+/** @brief Build a graphical palette for the Mermaid relation types of the active diagram.
+ * @param [in] type Diagram type.
+ */
+function edgePalette(type){
+  const panel=$("edgePalette");
+  if(panel.dataset.type===type)return;
+  panel.dataset.type=type;
+  const entries=Object.entries(EDGE_TYPES[type]);
+  if(!Object.hasOwn(EDGE_TYPES[type],edgeOp)){
+    edgeOp=entries[0][0];
+  }
+  panel.replaceChildren(...entries.map(([op,name],index)=>{
+    const button=document.createElement("button");
+    button.type="button";button.dataset.op=op;button.title=name+" ("+op+")";button.setAttribute("aria-label",name);button.setAttribute("aria-pressed",String(op===edgeOp));
+    const icon=svg("svg",{viewBox:"0 0 64 26","aria-hidden":"true"}),prefix="edge-palette-"+index+"-";
+    definitions(icon,prefix,"currentColor","var(--bg)");
+    icon.append(svg("line",{x1:7,y1:13,x2:57,y2:13,...edgeAppearance(op,prefix,"currentColor")}));
+    const caption=document.createElement("span");caption.textContent=name;
+    button.append(icon,caption);
+    button.onclick=()=>{
+      edgeOp=op;
+      for(const item of panel.querySelectorAll("button")){
+        item.setAttribute("aria-pressed",String(item.dataset.op===edgeOp));
+      }
+    };
     return button;
   }));
 }

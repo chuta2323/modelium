@@ -14,12 +14,12 @@ try{
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
   const cache=await page.evaluate(async()=>({
     keys:await caches.keys(),
-    entries:(await (await caches.open("modelium-shell-2.2.0")).keys()).map(request=>request.url)
+    entries:(await (await caches.open("modelium-shell-2.2.1")).keys()).map(request=>request.url)
   }));
-  assert.ok(cache.keys.includes("modelium-shell-2.2.0"));
+  assert.ok(cache.keys.includes("modelium-shell-2.2.1"));
   assert.equal(cache.entries.length,11);
   assert.ok(cache.entries.some(url=>url.endsWith("/vendor/mermaid-11.16.1/mermaid.min.js")));
-  assert.ok(cache.entries.some(url=>url.endsWith("/preview.html?v=2.2.0")));
+  assert.ok(cache.entries.some(url=>url.endsWith("/preview.html?v=2.2.1")));
   await context.setOffline(true);
   requests.length=0;
   await page.reload({waitUntil:"load"});
@@ -86,6 +86,25 @@ try{
   await page.locator("#redo").click();
   assert.equal(await page.locator("#canvas [data-node]").count(),3);
   assert.deepEqual(await readState(),edited);
+  assert.equal(await page.locator("#edgePalette button").count(),4);
+  await page.locator('#edgePalette button[data-op="-.->"]').click();
+  assert.equal(await page.locator('#edgePalette button[data-op="-.->"]').getAttribute("aria-pressed"),"true");
+  assert.equal(await page.locator('#edgePalette button[aria-pressed=true]').count(),1);
+  const port=page.locator('#canvas [data-node="A"] [data-port-id="e"]');
+  const dest=page.locator('#canvas [data-node="B"]');
+  const start=await port.boundingBox(),end=await dest.boundingBox();
+  await page.mouse.move(start.x+start.width/2,start.y+start.height/2);
+  await page.mouse.down();
+  await page.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:12});
+  await page.mouse.up();
+  assert.match(await source.inputValue(),/A -\.-> B/);
+  assert.equal(await page.locator('#canvas [data-edge="e1"] polyline[stroke-dasharray="6 4"]').count(),1);
+  await page.locator("#mermaidMode").click();
+  await source.fill(diagrams[1][0]);
+  await page.locator("#diagramMode").click();
+  assert.equal(await page.locator("#edgePalette button").count(),9);
+  assert.equal(await page.locator('#edgePalette button[aria-pressed=true]').count(),1);
+  assert.equal(await page.locator('#edgePalette button[data-op="o--"] svg line').getAttribute("marker-start"),"url(#edge-palette-5-diamond)");
   assert.deepEqual(errors,[]);
   console.log("PASS source preservation, lazy preview, recovery, GUI edit, mode switch and history");
 }finally{

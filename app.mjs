@@ -8,7 +8,7 @@ const MAX_HISTORY=50,MAX_SOURCE=100000,MAX_COORD=12000;
 const $=id=>document.getElementById(id),canvas=$("canvas"),source=$("source"),surface=$("surface");
 let state={source:example("flow"),positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)},graph=null,selection=null,drag=null;
 let undo=[],redo=[],timer=null,storageBlocked=false,copying=false,lastSaved="",lastTap=null;
-let view={x:0,y:0,scale:1},inline=null,mode="diagram";
+let view={x:0,y:0,scale:1},inline=null,mode="diagram",lastValidGraph=null;
 const official=createPreview($("official"),$("previewStatus"));
 /** @brief Safely create an SVG element.
  * @param [in] tag Element name.
@@ -88,7 +88,7 @@ function persist(){
  */
 function restore(from,to){
   flush();if(!from.length)return;
-  to.push(snapshot());state=project(JSON.parse(from.pop()));source.value=state.source;selection=null;rebuild();
+  to.push(snapshot());state=project(JSON.parse(from.pop()));lastValidGraph=null;source.value=state.source;selection=null;rebuild();
 }
 /** @brief Populate an option list without unnecessarily replacing it.
  * @param [in] id Select element ID.
@@ -276,6 +276,7 @@ function controls(){
 function rebuild(){
   try{
     graph=parse(state.source);
+    lastValidGraph=graph;
     if(selection&&!(selection.kind==="node"?graph.nodes:graph.edges).some(n=>n.id===selection.id)){selection=null;}
     canvas.removeAttribute("hidden");render();
     status("codeStatus","双方向同期 · 基本構文");
@@ -298,8 +299,9 @@ function flush(){
   if(oldType&&newType&&oldType!==newType){state.positions=Object.create(null);state.labels=Object.create(null);state.routes=Object.create(null);}
   // Edge IDs are positional in Mermaid; retain offsets only for unchanged relations.
   try{
-    const next=parse(state.source),old=graph;
-    if(old){const mapped=Object.create(null),geometry=Object.create(null),used=new Set();for(const e of next.edges){const match=old.edges.find(x=>!used.has(x.id)&&x.from===e.from&&x.to===e.to&&x.op===e.op&&x.label===e.label);if(match){used.add(match.id);if(Object.hasOwn(state.labels,match.id)){mapped[e.id]=state.labels[match.id];}if(Object.hasOwn(state.routes,match.id)){geometry[e.id]=state.routes[match.id];}}}state.labels=mapped;state.routes=geometry;}
+    const next=parse(state.source),old=lastValidGraph;
+    if(old&&old.type===next.type){const mapped=Object.create(null),geometry=Object.create(null),used=new Set();for(const e of next.edges){const match=old.edges.find(x=>!used.has(x.id)&&x.from===e.from&&x.to===e.to&&x.op===e.op&&x.label===e.label);if(match){used.add(match.id);if(Object.hasOwn(state.labels,match.id)){mapped[e.id]=state.labels[match.id];}if(Object.hasOwn(state.routes,match.id)){geometry[e.id]=state.routes[match.id];}}}state.labels=mapped;state.routes=geometry;}
+    else{state.labels=Object.create(null);state.routes=Object.create(null);}
   }catch{}
   remember(before);rebuild();
 }
@@ -312,7 +314,8 @@ function edit(change){
   try{
     for(const [id,r] of rectangles()){if(!Object.hasOwn(state.positions,id)){state.positions[id]={x:r.x,y:r.y};}}
     change(next);
-    const code=serialize(next);parse(code);
+    const code=serialize(next);const parsed=parse(code);
+    if(parsed.nodes.length!==next.nodes.length||parsed.edges.length!==next.edges.length){throw Error("Mermaidに変換できない図形・接続があります。");}
     state.source=code;source.value=code;remember(before);rebuild();
   }catch(error){
     state=project(JSON.parse(before));source.value=state.source;rebuild();status("status",error.message,true);
@@ -404,7 +407,7 @@ $("type").onchange=()=>{const type=$("type").value;flush();if(detectType(state.s
  * @param [in] type Diagram type.
  */
 function newDrawing(type){
-  const before=snapshot();state={source:TYPES[type][1]+"\n",positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)};view={x:0,y:0,scale:1};source.value=state.source;selection=null;storageBlocked=false;remember(before);rebuild();
+  const before=snapshot();state={source:TYPES[type][1]+"\n",positions:Object.create(null),labels:Object.create(null),routes:Object.create(null)};view={x:0,y:0,scale:1};lastValidGraph=null;source.value=state.source;selection=null;storageBlocked=false;remember(before);rebuild();
 }
 $("new").onclick=()=>{flush();if(confirm("新しい図面を作成しますか？")){newDrawing($("type").value);}};
 $("undo").onclick=()=>restore(undo,redo);$("redo").onclick=()=>restore(redo,undo);
@@ -636,7 +639,7 @@ $("file").onchange=async e=>{
     if(file.size>2000000)throw Error("ファイルが大きすぎます。");
     const value=await file.text(),next=file.name.toLowerCase().endsWith(".json")?project(JSON.parse(value)):project({version:3,source:value});
     flush();if(!confirm("現在の図面を置き換えますか？"))return;
-    const before=snapshot();state=next;source.value=next.source;selection=null;storageBlocked=false;remember(before);rebuild();if(!graph){setMode("mermaid");}
+    const before=snapshot();state=next;lastValidGraph=null;source.value=next.source;selection=null;storageBlocked=false;remember(before);rebuild();if(!graph){setMode("mermaid");}
   }catch(error){status("status",error.message,true);}
 };
 $("save").onclick=()=>{flush();download("modelium.json","application/json",JSON.stringify(JSON.parse(snapshot()),null,2));};
@@ -653,7 +656,7 @@ $("pngCopy").onclick=async()=>{
 document.addEventListener("keydown",e=>{
   if(e.target.closest("input,textarea,select")||drag&&e.key!=="Escape")return;
   if(mode!=="diagram"&&["Delete","F2","Escape"].includes(e.key))return;
-  if(mode!=="diagram"&&(e.ctrlKey||e.metaKey)&&["d","c"].includes(e.key.toLowerCase()))return;
+  if(mode!=="diagram"&&(e.ctrlKey||e.metaKey)&&(e.key.toLowerCase()==="d"||e.shiftKey&&e.key.toLowerCase()==="c"))return;
   if(e.key==="Delete"){e.preventDefault();remove();}
   if(e.key==="F2"&&selection){e.preventDefault();startInline(selection.kind,selection.id);}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="d"){e.preventDefault();duplicate();}

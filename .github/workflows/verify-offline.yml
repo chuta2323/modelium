@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - main
+      - verify/v2.2.0
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +20,7 @@ jobs:
         run: |
           node --check app.mjs
           node --check sw.js
+          node --check mermaid-preview.mjs
           node --test test/model.test.mjs test/layout.test.mjs
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
           npx playwright install chromium --with-deps

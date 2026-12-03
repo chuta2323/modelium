@@ -1,41 +1,61 @@
-/** @file offline-editor.test.mjs @brief Verify offline editing and source preservation. */
+/** @file offline-editor.test.mjs @brief Verify independent workspaces, offline official rendering and data preservation. */
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
 
 const browser=await chromium.launch({headless:true});
 try{
-  const context=await browser.newContext({serviceWorkers:"allow"});
-  const page=await context.newPage();
-  const errors=[];
+  const context=await browser.newContext({serviceWorkers:"allow",viewport:{width:1280,height:800}});
+  const page=await context.newPage(),errors=[],requests=[];
   page.on("pageerror",error=>errors.push(error.message));
+  page.on("request",request=>requests.push(request.url()));
   await page.goto("http://127.0.0.1:8765/");
   await page.evaluate(()=>navigator.serviceWorker.ready);
   await page.reload();
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
   const cache=await page.evaluate(async()=>({
     keys:await caches.keys(),
-    entries:(await (await caches.open("modelium-shell-2.1.0")).keys()).map(request=>request.url)
+    entries:(await (await caches.open("modelium-shell-2.2.0")).keys()).map(request=>request.url)
   }));
-  assert.ok(cache.keys.includes("modelium-shell-2.1.0"));
-  assert.equal(cache.entries.length,8);
-  assert.ok(cache.entries.every(url=>!url.includes("/vendor/")&&!url.includes("/preview.html")));
-  assert.equal(await page.locator("iframe,#officialView,#editView").count(),0);
+  assert.ok(cache.keys.includes("modelium-shell-2.2.0"));
+  assert.equal(cache.entries.length,11);
+  assert.ok(cache.entries.some(url=>url.endsWith("/vendor/mermaid-11.16.1/mermaid.min.js")));
+  assert.ok(cache.entries.some(url=>url.endsWith("/preview.html?v=2.2.0")));
   await context.setOffline(true);
+  requests.length=0;
   await page.reload({waitUntil:"load"});
+  await page.locator("#canvas").waitFor({state:"visible"});
+  assert.equal(await page.locator("#source").isVisible(),false);
+  assert.equal(await page.locator("#official").getAttribute("srcdoc"),null);
+  assert.equal(requests.some(url=>url.includes("mermaid.min.js")||url.includes("preview.html")),false);
+  const diagramWidth=(await page.locator("#surface").boundingBox()).width;
+  assert.ok(diagramWidth>1000,"drawing canvas should occupy most of the window");
+  const frame=page.frameLocator("#official"),source=page.locator("#source");
   const diagrams=[
     ["flowchart TD\n A[OfflineFlow] --> B[Finish]","OfflineFlow"],
     ["classDiagram\n class OfflineClass\n OfflineClass : +run()","OfflineClass"],
     ["stateDiagram-v2\n [*] --> OfflineState\n OfflineState --> [*]","OfflineState"],
     ["sequenceDiagram\n participant A\n participant B\n A->>B: OfflineMessage","OfflineMessage"]
   ];
-  for(const [source,expected] of diagrams){
-    await page.locator("#source").fill(source);
+  await page.locator("#mermaidMode").click();
+  await frame.locator("#diagram svg").waitFor({timeout:30000});
+  assert.equal(await page.locator("#workspace").isVisible(),false);
+  assert.equal(await page.locator("#drawingTools").isVisible(),false);
+  for(const [code,expected] of diagrams){
+    await source.fill(code);
+    await frame.locator("#diagram svg").getByText(expected,{exact:true}).first().waitFor({timeout:30000});
+    assert.equal(await frame.locator("#error").textContent(),"");
+    await page.locator("#diagramMode").click();
     await page.locator("#canvas").getByText(expected,{exact:true}).first().waitFor({timeout:10000});
     assert.equal(await page.locator("#palette button").first().isEnabled(),true);
-    console.log("PASS offline "+expected);
+    assert.equal(await source.isVisible(),false);
+    await page.locator("#mermaidMode").click();
+    assert.equal(await source.inputValue(),code);
+    console.log("PASS offline bidirectional workspace "+expected);
   }
   const unsupported="sequenceDiagram\n participant A\n participant B\n loop repeat\n A->>B: OfflineLoop\n end";
-  await page.locator("#source").fill(unsupported);
+  await source.fill(unsupported);
+  await frame.locator("#diagram svg").getByText("OfflineLoop",{exact:true}).first().waitFor({timeout:30000});
+  await page.locator("#diagramMode").click();
   await page.locator("#invalidDrawing").waitFor({state:"visible"});
   assert.equal(await page.locator("#canvas").isVisible(),false);
   assert.equal(await page.locator("#palette button").first().isEnabled(),false);
@@ -43,20 +63,31 @@ try{
   assert.equal(await page.locator("#pngCopy").isEnabled(),false);
   assert.equal(await page.locator("#sourceSave").isEnabled(),true);
   assert.equal(await page.locator("#save").isEnabled(),true);
-  assert.equal(await page.locator("#source").inputValue(),unsupported);
+  assert.equal(await source.inputValue(),unsupported);
   await page.waitForFunction(value=>JSON.parse(localStorage.getItem("modelium.next.v1")).source===value,unsupported);
   await page.reload();
-  await page.locator("#invalidDrawing").waitFor({state:"visible"});
-  assert.equal(await page.locator("#source").inputValue(),unsupported);
-  await page.locator("#source").fill(diagrams[0][0]);
+  await source.waitFor({state:"visible"});
+  assert.equal(await source.inputValue(),unsupported);
+  await frame.locator("#diagram svg").getByText("OfflineLoop",{exact:true}).first().waitFor({timeout:30000});
+  await source.fill(diagrams[0][0]);
+  await page.locator("#diagramMode").click();
   await page.locator("#canvas").getByText("OfflineFlow",{exact:true}).waitFor();
   await page.locator("#palette button[data-kind=process]").click();
   assert.equal(await page.locator("#canvas [data-node]").count(),3);
-  assert.match(await page.locator("#source").inputValue(),/N1\["処理"\]/);
+  assert.match(await source.inputValue(),/N1\["処理"\]/);
+  const readState=()=>page.evaluate(()=>JSON.parse(localStorage.getItem("modelium.next.v1")));
+  const edited=await readState();
+  await page.locator("#mermaidMode").click();
+  await frame.locator("#diagram svg").getByText("処理",{exact:true}).first().waitFor({timeout:30000});
+  await page.locator("#diagramMode").click();
+  assert.deepEqual(await readState(),edited);
   await page.locator("#undo").click();
   assert.equal(await page.locator("#canvas [data-node]").count(),2);
+  await page.locator("#redo").click();
+  assert.equal(await page.locator("#canvas [data-node]").count(),3);
+  assert.deepEqual(await readState(),edited);
   assert.deepEqual(errors,[]);
-  console.log("PASS source preservation, recovery, GUI edit and undo");
+  console.log("PASS source preservation, lazy preview, recovery, GUI edit, mode switch and history");
 }finally{
   await browser.close();
 }
